@@ -326,8 +326,12 @@ export function sanitizeCachedReport<T extends Record<string, any>>(report: T): 
     ttViewsPctChange = 0;
   }
 
-  if (igViewsPctChange === 18.2) igViewsPctChange = 0;
-  if (ttViewsPctChange === 24.5) ttViewsPctChange = 0;
+  if (hadMockPosts && realIgPosts.length === 0 && igViewsPctChange === 18.2) {
+    igViewsPctChange = 0;
+  }
+  if (hadMockPosts && realTtPosts.length === 0 && ttViewsPctChange === 24.5) {
+    ttViewsPctChange = 0;
+  }
 
   return {
     ...report,

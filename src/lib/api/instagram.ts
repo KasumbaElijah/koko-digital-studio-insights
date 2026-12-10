@@ -5,6 +5,7 @@ import { resolveInstagramUsername } from '../managedPages';
 export interface InstagramMetricResult {
   followersGrowth: number;
   totalViews: number;
+  priorPeriodViews?: number;
   engagementRate: number;
   posts: Array<{
     postId: string;
@@ -55,6 +56,7 @@ export async function fetchInstagramMetrics(
 
   try {
     let totalViews = 0;
+    let priorPeriodViews: number | undefined = undefined;
     let followersCount = 0;
     let postsList: InstagramMetricResult['posts'] = [];
 
@@ -498,36 +500,57 @@ export async function fetchInstagramMetrics(
       }
     }
 
-    // Optional Graph API account-level insights when numeric IG business ID and real token are valid
+    // Optional Graph API account-level insights (current & immediately preceding period) when numeric IG business ID and real token are valid
     if (cleanAccountId && /^\d+$/.test(cleanAccountId) && isRealToken) {
       try {
-        const fbRes = await axios.get(
-          `https://graph.facebook.com/v19.0/${cleanAccountId}/insights`,
-          {
-            params: {
-              metric: 'impressions,reach,profile_views',
-              period: 'day',
-              since: Math.floor(startDate.getTime() / 1000),
-              until: Math.floor(endDate.getTime() / 1000),
-              access_token: accessToken,
-            },
-            timeout: 6000,
-          }
-        );
-        const data = fbRes.data?.data || [];
-        let insightsViews = 0;
-        data.forEach(
-          (metric: { name: string; values: Array<{ value: number }> }) => {
-            const sum =
-              metric.values?.reduce((acc, curr) => acc + (curr.value || 0), 0) ||
-              0;
+        const spanMs = Math.max(86_400_000, endDate.getTime() - startDate.getTime() + 86_400_000);
+        const priorUntilSec = Math.floor((startDate.getTime() - 1000) / 1000);
+        const priorSinceSec = Math.floor((startDate.getTime() - spanMs) / 1000);
+
+        const sumInsights = (dataArr: Array<{ name: string; values?: Array<{ value: number }> }>) => {
+          let sum = 0;
+          dataArr.forEach((metric) => {
             if (metric.name === 'impressions' || metric.name === 'reach') {
-              insightsViews += sum;
+              sum += metric.values?.reduce((acc, curr) => acc + (curr.value || 0), 0) || 0;
             }
-          }
-        );
+          });
+          return sum;
+        };
+
+        const [currRes, priorRes] = await Promise.all([
+          axios
+            .get(`https://graph.facebook.com/v19.0/${cleanAccountId}/insights`, {
+              params: {
+                metric: 'impressions,reach,profile_views',
+                period: 'day',
+                since: Math.floor(startDate.getTime() / 1000),
+                until: Math.floor(endDate.getTime() / 1000),
+                access_token: accessToken,
+              },
+              timeout: 6000,
+            })
+            .catch(() => null),
+          axios
+            .get(`https://graph.facebook.com/v19.0/${cleanAccountId}/insights`, {
+              params: {
+                metric: 'impressions,reach',
+                period: 'day',
+                since: priorSinceSec,
+                until: priorUntilSec,
+                access_token: accessToken,
+              },
+              timeout: 6000,
+            })
+            .catch(() => null),
+        ]);
+
+        const insightsViews = sumInsights(currRes?.data?.data || []);
+        const priorInsightsViews = sumInsights(priorRes?.data?.data || []);
         if (insightsViews > 0) {
           totalViews = insightsViews;
+        }
+        if (priorInsightsViews > 0) {
+          priorPeriodViews = priorInsightsViews;
         }
       } catch {}
     }
@@ -553,6 +576,7 @@ export async function fetchInstagramMetrics(
     return {
       followersGrowth: followersCount,
       totalViews: effectiveViews,
+      priorPeriodViews,
       engagementRate,
       posts: postsList,
     };

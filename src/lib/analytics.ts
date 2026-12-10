@@ -15,6 +15,228 @@ export function calculatePctChange(current?: number | null, prior?: number | nul
   return parseFloat(pct.toFixed(1));
 }
 
+export interface ViewsPctChangeResult {
+  pctChange: number;
+  currentViews: number;
+  priorViews: number;
+  basis: 'api_insights' | 'prior_period' | 'prior_active_period' | 'recent_vs_older_posts' | 'none';
+  basisLabel: string;
+}
+
+/**
+ * Parses a date string or Date into a canonical UTC YYYY-MM-DD date key
+ * without local-timezone drift or boundary double-counting.
+ */
+export function toUtcDateKey(input?: string | Date | null): string | null {
+  if (!input) return null;
+  if (typeof input === 'string') {
+    const trimmed = input.trim();
+    const isoDateOnly = trimmed.match(/^(\d{4}-\d{2}-\d{2})$/);
+    if (isoDateOnly) return isoDateOnly[1];
+  }
+  const d = new Date(input);
+  if (isNaN(d.getTime())) return null;
+  return d.toISOString().split('T')[0];
+}
+
+/**
+ * Shifts a YYYY-MM-DD UTC date key by deltaDays cleanly in UTC.
+ */
+export function shiftUtcDateKey(dateKey: string, deltaDays: number): string {
+  const [y, m, d] = dateKey.split('-').map(Number);
+  const dt = new Date(Date.UTC(y || 1970, (m || 1) - 1, d || 1));
+  dt.setUTCDate(dt.getUTCDate() + deltaDays);
+  return dt.toISOString().split('T')[0];
+}
+
+/**
+ * Computes inclusive UTC day span between two YYYY-MM-DD keys.
+ */
+export function getUtcDaySpan(startKey: string, endKey: string): number {
+  const [sy, sm, sd] = startKey.split('-').map(Number);
+  const [ey, em, ed] = endKey.split('-').map(Number);
+  const startMs = Date.UTC(sy || 1970, (sm || 1) - 1, sd || 1);
+  const endMs = Date.UTC(ey || 1970, (em || 1) - 1, ed || 1);
+  return Math.max(1, Math.round((endMs - startMs) / 86_400_000) + 1);
+}
+
+/**
+ * Accurately computes period-over-period views percentage change from real synced posts
+ * (and optional official API insights). Never fabricates synthetic percentages.
+ *
+ * Precedence:
+ * 1. Official API Insights (current period vs immediately prior period)
+ * 2. Exact date-range post views vs immediately prior period of equal length (handles +growth, -decline, and -100% drops)
+ * 3. Current-period views vs previous active period before startDate (when immediately prior window had 0 posts)
+ * 4. Chronological comparison on real synced posts (latest period vs prior period, or newest half vs prior half of equal post count)
+ */
+export function computeViewsPctChange(
+  posts: Array<{ viewsCount?: number | string | null; publishedAt?: string | Date | null }>,
+  startDateInput: string | Date,
+  endDateInput: string | Date,
+  apiOptions?: {
+    currentApiViews?: number | null;
+    priorApiViews?: number | null;
+    fallbackToAllPostsWhenEmpty?: boolean;
+  }
+): ViewsPctChangeResult {
+  const fallbackToAllPostsWhenEmpty = apiOptions?.fallbackToAllPostsWhenEmpty ?? true;
+  const rawStart = toUtcDateKey(startDateInput) || toUtcDateKey(new Date())!;
+  const rawEnd = toUtcDateKey(endDateInput) || rawStart;
+  const startKey = rawStart <= rawEnd ? rawStart : rawEnd;
+  const endKey = rawStart <= rawEnd ? rawEnd : rawStart;
+
+  const daysDiff = getUtcDaySpan(startKey, endKey);
+  const priorEndKey = shiftUtcDateKey(startKey, -1);
+  const priorStartKey = shiftUtcDateKey(priorEndKey, -(daysDiff - 1));
+
+  // Tier 1: Official API account-level insights (when both current & prior period insights are returned)
+  const apiCurr = apiOptions?.currentApiViews != null ? Number(apiOptions.currentApiViews) : null;
+  const apiPrior = apiOptions?.priorApiViews != null ? Number(apiOptions.priorApiViews) : null;
+  if (apiCurr != null && apiPrior != null && apiPrior > 0) {
+    return {
+      pctChange: calculatePctChange(apiCurr, apiPrior),
+      currentViews: apiCurr,
+      priorViews: apiPrior,
+      basis: 'api_insights',
+      basisLabel: `vs prior ${daysDiff}d (API insights)`,
+    };
+  }
+
+  const normalized = (posts || [])
+    .filter(Boolean)
+    .map((p, idx) => {
+      const views = Math.max(0, Number(p.viewsCount) || 0);
+      const dateKey = toUtcDateKey(p.publishedAt);
+      const ts = p.publishedAt ? new Date(p.publishedAt).getTime() : NaN;
+      return {
+        views,
+        dateKey,
+        ts: isNaN(ts) ? idx : ts,
+      };
+    })
+    .sort((a, b) => a.ts - b.ts);
+
+  const currPosts = normalized.filter(
+    (p) => p.dateKey !== null && p.dateKey >= startKey && p.dateKey <= endKey
+  );
+  const priorPosts = normalized.filter(
+    (p) => p.dateKey !== null && p.dateKey >= priorStartKey && p.dateKey <= priorEndKey
+  );
+  const olderPosts = normalized.filter(
+    (p) => p.dateKey !== null && p.dateKey < startKey
+  );
+
+  const currViews = currPosts.reduce((s, p) => s + p.views, 0);
+  const priorViews = priorPosts.reduce((s, p) => s + p.views, 0);
+
+  // Tier 2: Exact selected date range vs immediately preceding period of equal length
+  // (When currPosts is empty and the UI falls back to displaying all synced posts, compare on the displayed history instead of showing -100% next to total views.)
+  if (priorViews > 0 && (currPosts.length > 0 || !fallbackToAllPostsWhenEmpty)) {
+    return {
+      pctChange: calculatePctChange(currViews, priorViews),
+      currentViews: currViews,
+      priorViews,
+      basis: 'prior_period',
+      basisLabel: `vs prior ${daysDiff}d (${priorStartKey} to ${priorEndKey})`,
+    };
+  }
+
+  // Tier 3: Current window has views, immediately adjacent window was empty, but older posts exist
+  if (currViews > 0 && olderPosts.length > 0) {
+    const lastOlderKey = olderPosts[olderPosts.length - 1].dateKey!;
+    const activePriorStart = shiftUtcDateKey(lastOlderKey, -(daysDiff - 1));
+    const priorActiveViews = olderPosts
+      .filter((p) => p.dateKey !== null && p.dateKey >= activePriorStart && p.dateKey <= lastOlderKey)
+      .reduce((s, p) => s + p.views, 0);
+
+    if (priorActiveViews > 0) {
+      return {
+        pctChange: calculatePctChange(currViews, priorActiveViews),
+        currentViews: currViews,
+        priorViews: priorActiveViews,
+        basis: 'prior_active_period',
+        basisLabel: `vs previous active ${daysDiff}d`,
+      };
+    }
+  }
+
+  // Tier 4: When selected range has 0 posts (dashboard shows all synced posts) OR all scraped posts fall in one window
+  const datedPosts = normalized.filter((p) => p.dateKey !== null);
+  if (currPosts.length === 0 && datedPosts.length >= 2) {
+    const latestKey = datedPosts[datedPosts.length - 1].dateKey!;
+    const latestStart = shiftUtcDateKey(latestKey, -(daysDiff - 1));
+    const prevEnd = shiftUtcDateKey(latestStart, -1);
+    const prevStart = shiftUtcDateKey(prevEnd, -(daysDiff - 1));
+
+    const latestWinViews = datedPosts
+      .filter((p) => p.dateKey! >= latestStart && p.dateKey! <= latestKey)
+      .reduce((s, p) => s + p.views, 0);
+    const prevWinViews = datedPosts
+      .filter((p) => p.dateKey! >= prevStart && p.dateKey! <= prevEnd)
+      .reduce((s, p) => s + p.views, 0);
+
+    if (prevWinViews > 0 && latestWinViews > 0) {
+      return {
+        pctChange: calculatePctChange(latestWinViews, prevWinViews),
+        currentViews: latestWinViews,
+        priorViews: prevWinViews,
+        basis: 'prior_active_period',
+        basisLabel: `latest ${daysDiff}d vs prior ${daysDiff}d`,
+      };
+    }
+  }
+
+  // Equal-count chronological split (newest k posts vs preceding k posts) for real trend when scraper window fits in 1 period
+  const pool = currPosts.length >= 2 ? currPosts : normalized;
+  if (pool.length >= 2) {
+    const half = Math.floor(pool.length / 2);
+    const olderHalf = pool.slice(pool.length - half * 2, pool.length - half);
+    const recentHalf = pool.slice(pool.length - half);
+    const olderHalfViews = olderHalf.reduce((s, p) => s + p.views, 0);
+    const recentHalfViews = recentHalf.reduce((s, p) => s + p.views, 0);
+
+    if (olderHalfViews > 0) {
+      return {
+        pctChange: calculatePctChange(recentHalfViews, olderHalfViews),
+        currentViews: recentHalfViews,
+        priorViews: olderHalfViews,
+        basis: 'recent_vs_older_posts',
+        basisLabel: `newest ${half} vs previous ${half} posts`,
+      };
+    }
+
+    // If older half had 0 views, compare non-zero posts chronologically when at least 2 posts have views
+    const nonZero = pool.filter((p) => p.views > 0);
+    if (nonZero.length >= 2) {
+      const nzHalf = Math.floor(nonZero.length / 2);
+      const nzOlder = nonZero
+        .slice(nonZero.length - nzHalf * 2, nonZero.length - nzHalf)
+        .reduce((s, p) => s + p.views, 0);
+      const nzRecent = nonZero
+        .slice(nonZero.length - nzHalf)
+        .reduce((s, p) => s + p.views, 0);
+      if (nzOlder > 0) {
+        return {
+          pctChange: calculatePctChange(nzRecent, nzOlder),
+          currentViews: nzRecent,
+          priorViews: nzOlder,
+          basis: 'recent_vs_older_posts',
+          basisLabel: `newest ${nzHalf} vs previous ${nzHalf} posts`,
+        };
+      }
+    }
+  }
+
+  return {
+    pctChange: 0,
+    currentViews: currViews,
+    priorViews: 0,
+    basis: 'none',
+    basisLabel: 'Not enough post history yet',
+  };
+}
+
 /**
  * Formats large view numbers into human-readable shorthand strings (e.g. 167000 -> 167K, 1100 -> +1.1K)
  */

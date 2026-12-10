@@ -21,8 +21,16 @@ export const KPIGrid: React.FC<KPIGridProps> = ({ report }) => {
 
   const igPct = safeReport.igViewsPctChange != null ? Number(safeReport.igViewsPctChange) : 0;
   const ttPct = safeReport.ttViewsPctChange != null ? Number(safeReport.ttViewsPctChange) : 0;
-  const igPctStr = igPct >= 0 ? `+${igPct.toLocaleString()}%` : `${igPct.toLocaleString()}%`;
-  const ttPctStr = ttPct >= 0 ? `+${ttPct.toLocaleString()}%` : `${ttPct.toLocaleString()}%`;
+  const formatPct = (val: number) => {
+    if (!Number.isFinite(val) || val === 0) return '0%';
+    return val > 0 ? `+${val.toLocaleString()}%` : `${val.toLocaleString()}%`;
+  };
+  const pctColorClass = (val: number) => {
+    if (!Number.isFinite(val) || val === 0) return 'text-gray-500';
+    return val > 0 ? 'text-emerald-600' : 'text-rose-600';
+  };
+  const igPctStr = formatPct(igPct);
+  const ttPctStr = formatPct(ttPct);
 
   const igRate = safeReport.igEngagementRate != null ? safeReport.igEngagementRate : 0;
   const ttRate = safeReport.ttEngagementRate != null ? safeReport.ttEngagementRate : 0;
@@ -65,9 +73,15 @@ export const KPIGrid: React.FC<KPIGridProps> = ({ report }) => {
           <span className="text-3xl sm:text-4xl font-extrabold text-gray-900">
             {igViewsStr}
           </span>
-          <div className="text-left leading-tight">
+          <div
+            className="text-left leading-tight"
+            title={safeReport.igViewsPctBasis || 'Period-over-period views percentage change'}
+          >
             <p className="text-[10px] text-gray-500 font-medium uppercase">Percentage change</p>
-            <p className="text-xs font-bold text-gray-800">{igPctStr}</p>
+            <p className={`text-xs font-extrabold ${pctColorClass(igPct)}`}>{igPctStr}</p>
+            {safeReport.igViewsPctBasis && igPct !== 0 && (
+              <p className="text-[9px] text-gray-400 font-medium">{safeReport.igViewsPctBasis}</p>
+            )}
           </div>
         </div>
         <div className="col-span-3 text-center">
@@ -93,9 +107,15 @@ export const KPIGrid: React.FC<KPIGridProps> = ({ report }) => {
           <span className="text-3xl sm:text-4xl font-extrabold text-gray-900">
             {ttViewsStr}
           </span>
-          <div className="text-left leading-tight">
+          <div
+            className="text-left leading-tight"
+            title={safeReport.ttViewsPctBasis || 'Period-over-period views percentage change'}
+          >
             <p className="text-[10px] text-gray-500 font-medium uppercase">Percentage Change</p>
-            <p className="text-xs font-bold text-gray-800">{ttPctStr}</p>
+            <p className={`text-xs font-extrabold ${pctColorClass(ttPct)}`}>{ttPctStr}</p>
+            {safeReport.ttViewsPctBasis && ttPct !== 0 && (
+              <p className="text-[9px] text-gray-400 font-medium">{safeReport.ttViewsPctBasis}</p>
+            )}
           </div>
         </div>
         <div className="col-span-3 text-center">

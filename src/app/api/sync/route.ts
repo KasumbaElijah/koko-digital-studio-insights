@@ -3,7 +3,7 @@ import { fetchInstagramMetrics } from '@/lib/api/instagram';
 import { fetchTikTokMetrics } from '@/lib/api/tiktok';
 import { prisma } from '@/lib/prisma';
 import { sanitizePostsList, formatTikTokHandle } from '@/lib/managedPages';
-import { calculatePctChange } from '@/lib/analytics';
+import { computeViewsPctChange } from '@/lib/analytics';
 import {
   getServerSocialAccounts,
   saveServerSocialAccount,
@@ -263,36 +263,6 @@ export async function POST(request: Request) {
 
     const posts = [...incomingPosts, ...preservedPosts];
 
-    const sDateObj = new Date(startDateStr);
-    const eDateObj = new Date(endDateStr);
-    const daysDiff = Math.max(
-      1,
-      Math.round(
-        (eDateObj.getTime() - sDateObj.getTime()) / (1000 * 60 * 60 * 24)
-      ) + 1
-    );
-
-    const priorEndObj = new Date(sDateObj);
-    priorEndObj.setDate(priorEndObj.getDate() - 1);
-    const priorStartObj = new Date(priorEndObj);
-    priorStartObj.setDate(priorStartObj.getDate() - daysDiff + 1);
-    const priorStartStr = priorStartObj.toISOString().split('T')[0];
-    const priorEndStr = priorEndObj.toISOString().split('T')[0];
-
-    const isWithin = (pubAt: string | undefined, s: string, e: string) => {
-      if (!pubAt) return false;
-      const d = new Date(pubAt);
-      if (isNaN(d.getTime())) return false;
-      const ds = d.toISOString().split('T')[0];
-      return ds >= s && ds <= e;
-    };
-
-    const igCurrViews = igPosts
-      .filter((p) => isWithin(p.publishedAt, startDateStr, endDateStr))
-      .reduce((acc, p) => acc + (Number(p.viewsCount) || 0), 0);
-    const igPriorViews = igPosts
-      .filter((p) => isWithin(p.publishedAt, priorStartStr, priorEndStr))
-      .reduce((acc, p) => acc + (Number(p.viewsCount) || 0), 0);
     const igAllViews = igPosts.reduce(
       (acc, p) => acc + (Number(p.viewsCount) || 0),
       0
@@ -319,17 +289,17 @@ export async function POST(request: Request) {
         ? parseFloat(((igAllEng / igViews) * 100).toFixed(1))
         : Number(igMetrics?.engagementRate) || 0
       : 0;
-    const igPctChange =
-      shouldSyncInstagram && igPriorViews > 0 && igCurrViews > 0
-        ? calculatePctChange(igCurrViews, igPriorViews)
-        : 0;
+    const igPctResult = shouldSyncInstagram
+      ? computeViewsPctChange(igPosts, startDateStr, endDateStr, {
+          currentApiViews:
+            igMetrics?.priorPeriodViews != null && igMetrics.priorPeriodViews > 0
+              ? igMetrics.totalViews
+              : null,
+          priorApiViews: igMetrics?.priorPeriodViews ?? null,
+        })
+      : { pctChange: 0, currentViews: 0, priorViews: 0, basis: 'none' as const, basisLabel: '' };
+    const igPctChange = igPctResult.pctChange;
 
-    const ttCurrViews = ttPosts
-      .filter((p) => isWithin(p.publishedAt, startDateStr, endDateStr))
-      .reduce((acc, p) => acc + (Number(p.viewsCount) || 0), 0);
-    const ttPriorViews = ttPosts
-      .filter((p) => isWithin(p.publishedAt, priorStartStr, priorEndStr))
-      .reduce((acc, p) => acc + (Number(p.viewsCount) || 0), 0);
     const ttAllViews = ttPosts.reduce(
       (acc, p) => acc + (Number(p.viewsCount) || 0),
       0
@@ -356,10 +326,10 @@ export async function POST(request: Request) {
         ? parseFloat(((ttAllEng / ttViews) * 100).toFixed(1))
         : Number(ttMetrics?.engagementRate) || 0
       : 0;
-    const ttPctChange =
-      shouldSyncTikTok && ttPriorViews > 0 && ttCurrViews > 0
-        ? calculatePctChange(ttCurrViews, ttPriorViews)
-        : 0;
+    const ttPctResult = shouldSyncTikTok
+      ? computeViewsPctChange(ttPosts, startDateStr, endDateStr)
+      : { pctChange: 0, currentViews: 0, priorViews: 0, basis: 'none' as const, basisLabel: '' };
+    const ttPctChange = ttPctResult.pctChange;
 
     const insightsList: string[] = [];
     if (shouldSyncInstagram) {
@@ -450,10 +420,12 @@ export async function POST(request: Request) {
       igFollowersGrowth: igFollowers,
       igViews,
       igViewsPctChange: igPctChange,
+      igViewsPctBasis: igPctResult.basisLabel || undefined,
       igEngagementRate: igEngagement,
       ttFollowersGrowth: ttFollowers,
       ttViews,
       ttViewsPctChange: ttPctChange,
+      ttViewsPctBasis: ttPctResult.basisLabel || undefined,
       ttEngagementRate: ttEngagement,
       reviewStatus: preservedReviewStatus,
       submittedBy: preservedSubmittedBy,

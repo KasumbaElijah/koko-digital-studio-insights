@@ -66,10 +66,12 @@ export interface MonthlyReportData {
   igFollowersGrowth: number;
   igViews: number | bigint;
   igViewsPctChange: number;
+  igViewsPctBasis?: string;
   igEngagementRate: number;
   ttFollowersGrowth: number;
   ttViews: number | bigint;
   ttViewsPctChange: number;
+  ttViewsPctBasis?: string;
   ttEngagementRate: number;
   reviewStatus?: ReportReviewStatus;
   submittedBy?: string | null;

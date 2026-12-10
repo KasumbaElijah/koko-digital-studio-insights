@@ -20,7 +20,8 @@ import {
   getFormatComparison,
   getPlatformDistribution,
   getPlatformFormatDistribution,
-  calculatePctChange,
+  computeViewsPctChange,
+  toUtcDateKey,
 } from '@/lib/analytics';
 import { ControlBar } from '@/components/dashboard/ControlBar';
 
@@ -676,21 +677,6 @@ export default function DashboardPage() {
     const sDate = startDate || base.startDate;
     const eDate = endDate || base.endDate;
 
-    const startObj = new Date(sDate);
-    const endObj = new Date(eDate);
-    const daysDiff = Math.max(
-      1,
-      Math.round((endObj.getTime() - startObj.getTime()) / (1000 * 60 * 60 * 24)) + 1
-    );
-
-    // Prior period dates for comparative change calculation
-    const priorEndObj = new Date(startObj);
-    priorEndObj.setDate(priorEndObj.getDate() - 1);
-    const priorStartObj = new Date(priorEndObj);
-    priorStartObj.setDate(priorStartObj.getDate() - daysDiff + 1);
-    const priorStartStr = priorStartObj.toISOString().split('T')[0];
-    const priorEndStr = priorEndObj.toISOString().split('T')[0];
-
     const hasTikTokConnected = Boolean(
       connectedPlatforms.tiktok && connectedPlatforms.tiktokHandle
     );
@@ -715,29 +701,14 @@ export default function DashboardPage() {
       startDateStr: string,
       endDateStr: string
     ) => {
-      if (!dateInput) return true;
-      try {
-        const d = new Date(dateInput);
-        if (isNaN(d.getTime())) return true;
-        const utcStr = d.toISOString().split('T')[0];
-        if (utcStr >= startDateStr && utcStr <= endDateStr) return true;
-
-        const localYear = d.getFullYear();
-        const localMonth = String(d.getMonth() + 1).padStart(2, '0');
-        const localDay = String(d.getDate()).padStart(2, '0');
-        const localStr = `${localYear}-${localMonth}-${localDay}`;
-        return localStr >= startDateStr && localStr <= endDateStr;
-      } catch {
-        return true;
-      }
+      const dateKey = toUtcDateKey(dateInput);
+      if (!dateKey) return false;
+      return dateKey >= startDateStr && dateKey <= endDateStr;
     };
 
-    // Filter real posts for current & prior periods
+    // Filter real posts for current period using canonical UTC date keys (prevents timezone boundary double-counting)
     const currentPeriodPosts = allPosts.filter((p) =>
       isDateWithinRange(p.publishedAt, sDate, eDate)
-    );
-    const priorPeriodPosts = allPosts.filter(
-      (p) => p.publishedAt && isDateWithinRange(p.publishedAt, priorStartStr, priorEndStr)
     );
 
     const currentIgPosts = currentPeriodPosts.filter(
@@ -766,14 +737,11 @@ export default function DashboardPage() {
       : [];
     const displayPosts = [...effectiveIgPosts, ...effectiveTtPosts];
 
-    // 1. Instagram KPIs (100% real data, zero fake fallbacks, zero periodScale inflation of followers)
+    // 1. Instagram KPIs (100% real data, zero fake fallbacks, accurate UTC period-over-period % change)
     const igPeriodViews = currentIgPosts.reduce(
       (sum, p) => sum + (Number(p.viewsCount) || 0),
       0
     );
-    const igPriorPostsViews = priorPeriodPosts
-      .filter((p) => (p.platform || '').toLowerCase() === 'instagram')
-      .reduce((sum, p) => sum + (Number(p.viewsCount) || 0), 0);
     const igEffectiveViews = effectiveIgPosts.reduce(
       (sum, p) => sum + (Number(p.viewsCount) || 0),
       0
@@ -783,6 +751,7 @@ export default function DashboardPage() {
     let computedIgFollowers = 0;
     let computedIgEngagementRate = 0;
     let computedIgPctChange = 0;
+    let computedIgPctBasis: string | undefined = undefined;
 
     if (hasInstagramConnected) {
       computedIgViews =
@@ -810,21 +779,24 @@ export default function DashboardPage() {
         computedIgEngagementRate = Number(base.igEngagementRate) || 0;
       }
 
-      if (igPriorPostsViews > 0 && igPeriodViews > 0) {
-        computedIgPctChange = calculatePctChange(igPeriodViews, igPriorPostsViews);
+      const igPctResult = computeViewsPctChange(allIgPosts, sDate, eDate);
+      if (igPctResult.basis !== 'none') {
+        computedIgPctChange = igPctResult.pctChange;
+        computedIgPctBasis = igPctResult.basisLabel;
+      } else if (base.igViewsPctChange && Number(base.igViewsPctChange) !== 0) {
+        computedIgPctChange = Number(base.igViewsPctChange);
+        computedIgPctBasis = base.igViewsPctBasis;
       } else {
-        computedIgPctChange = Number(base.igViewsPctChange) || 0;
+        computedIgPctChange = 0;
+        computedIgPctBasis = igPctResult.basisLabel;
       }
     }
 
-    // 2. TikTok KPIs (100% real data, zero fake fallbacks, zero periodScale inflation of followers)
+    // 2. TikTok KPIs (100% real data, zero fake fallbacks, accurate UTC period-over-period % change)
     const ttPeriodViews = currentTtPosts.reduce(
       (sum, p) => sum + (Number(p.viewsCount) || 0),
       0
     );
-    const ttPriorPostsViews = priorPeriodPosts
-      .filter((p) => (p.platform || '').toLowerCase() === 'tiktok')
-      .reduce((sum, p) => sum + (Number(p.viewsCount) || 0), 0);
     const ttEffectiveViews = effectiveTtPosts.reduce(
       (sum, p) => sum + (Number(p.viewsCount) || 0),
       0
@@ -834,6 +806,7 @@ export default function DashboardPage() {
     let computedTtFollowers = 0;
     let computedTtEngagementRate = 0;
     let computedTtPctChange = 0;
+    let computedTtPctBasis: string | undefined = undefined;
 
     if (hasTikTokConnected) {
       computedTtViews =
@@ -861,10 +834,16 @@ export default function DashboardPage() {
         computedTtEngagementRate = Number(base.ttEngagementRate) || 0;
       }
 
-      if (ttPriorPostsViews > 0 && ttPeriodViews > 0) {
-        computedTtPctChange = calculatePctChange(ttPeriodViews, ttPriorPostsViews);
+      const ttPctResult = computeViewsPctChange(allTtPosts, sDate, eDate);
+      if (ttPctResult.basis !== 'none') {
+        computedTtPctChange = ttPctResult.pctChange;
+        computedTtPctBasis = ttPctResult.basisLabel;
+      } else if (base.ttViewsPctChange && Number(base.ttViewsPctChange) !== 0) {
+        computedTtPctChange = Number(base.ttViewsPctChange);
+        computedTtPctBasis = base.ttViewsPctBasis;
       } else {
-        computedTtPctChange = Number(base.ttViewsPctChange) || 0;
+        computedTtPctChange = 0;
+        computedTtPctBasis = ttPctResult.basisLabel;
       }
     }
 
@@ -881,10 +860,12 @@ export default function DashboardPage() {
       igFollowersGrowth: computedIgFollowers,
       igEngagementRate: computedIgEngagementRate,
       igViewsPctChange: computedIgPctChange,
+      igViewsPctBasis: computedIgPctBasis,
       ttViews: computedTtViews,
       ttFollowersGrowth: computedTtFollowers,
       ttEngagementRate: computedTtEngagementRate,
       ttViewsPctChange: computedTtPctChange,
+      ttViewsPctBasis: computedTtPctBasis,
     };
   }, [report, startDate, endDate, connectedPlatforms, selectedClientId]);
 

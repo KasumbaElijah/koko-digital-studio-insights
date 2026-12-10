@@ -366,8 +366,16 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ report, client
 
   const igPct = safeReport.igViewsPctChange != null ? Number(safeReport.igViewsPctChange) : 0;
   const ttPct = safeReport.ttViewsPctChange != null ? Number(safeReport.ttViewsPctChange) : 0;
-  const igPctStr = igPct >= 0 ? `+${igPct.toLocaleString()}%` : `${igPct.toLocaleString()}%`;
-  const ttPctStr = ttPct >= 0 ? `+${ttPct.toLocaleString()}%` : `${ttPct.toLocaleString()}%`;
+  const formatPct = (val: number) => {
+    if (!Number.isFinite(val) || val === 0) return '0%';
+    return val > 0 ? `+${val.toLocaleString()}%` : `${val.toLocaleString()}%`;
+  };
+  const pctColorClass = (val: number) => {
+    if (!Number.isFinite(val) || val === 0) return 'text-gray-600';
+    return val > 0 ? 'text-emerald-700' : 'text-rose-600';
+  };
+  const igPctStr = formatPct(igPct);
+  const ttPctStr = formatPct(ttPct);
 
   const igRate = safeReport.igEngagementRate != null ? safeReport.igEngagementRate : 0;
   const ttRate = safeReport.ttEngagementRate != null ? safeReport.ttEngagementRate : 0;
@@ -456,7 +464,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ report, client
                 </span>
                 <div className="text-left leading-tight">
                   <p className="text-[9px] text-gray-500 font-medium uppercase">Percentage change</p>
-                  <p className="text-xs font-bold text-gray-900">{igPctStr}</p>
+                  <p className={`text-xs font-bold ${pctColorClass(igPct)}`}>{igPctStr}</p>
                 </div>
               </div>
               <div className="col-span-3 text-center">
@@ -484,7 +492,7 @@ export const PrintableReport: React.FC<PrintableReportProps> = ({ report, client
                 </span>
                 <div className="text-left leading-tight">
                   <p className="text-[9px] text-gray-500 font-medium uppercase">Percentage Change</p>
-                  <p className="text-xs font-bold text-gray-900">{ttPctStr}</p>
+                  <p className={`text-xs font-bold ${pctColorClass(ttPct)}`}>{ttPctStr}</p>
                 </div>
               </div>
               <div className="col-span-3 text-center">
