@@ -4,7 +4,8 @@ import type { NextRequest } from 'next/server';
 const TEAM_SESSION_COOKIE = 'koko_team_session';
 
 function getEdgeSessionSecret(): string {
-  const envSecret = process.env.AUTH_SESSION_SECRET?.trim();
+  const raw = process.env.AUTH_SESSION_SECRET || '';
+  const envSecret = raw.trim().replace(/^["']|["']$/g, '').trim();
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
@@ -87,9 +88,10 @@ export async function middleware(request: NextRequest) {
     return NextResponse.next();
   }
 
-  // Public auth endpoints (session login/logout & external OAuth callbacks)
+  // Public auth endpoints (session login/logout, password reset with code/recovery key, & external OAuth callbacks)
   if (
     pathname === '/api/auth/session' ||
+    pathname === '/api/auth/reset-password' ||
     pathname.startsWith('/api/auth/callback/')
   ) {
     return NextResponse.next();

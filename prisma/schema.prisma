@@ -76,14 +76,16 @@ model ContentPost {
 }
 
 model TeamUser {
-  id                String   @id @default(uuid())
-  email             String   @unique
-  name              String
-  passwordHash      String
-  role              String   @default("ACCOUNT_MANAGER") // 'ADMIN' | 'ACCOUNT_MANAGER'
-  assignedClientIds Json     @default("[]")
-  createdAt         DateTime @default(now())
-  updatedAt         DateTime @updatedAt
+  id                  String    @id @default(uuid())
+  email               String    @unique
+  name                String
+  passwordHash        String
+  role                String    @default("ACCOUNT_MANAGER") // 'ADMIN' | 'ACCOUNT_MANAGER'
+  assignedClientIds   Json      @default("[]")
+  resetTokenHash      String?
+  resetTokenExpiresAt DateTime?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
 }
 
 model BonusTrackedVideo {

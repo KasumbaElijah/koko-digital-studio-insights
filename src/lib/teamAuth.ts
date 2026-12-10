@@ -13,6 +13,8 @@ export interface TeamUserRecord {
   passwordHash: string;
   role: TeamRole;
   assignedClientIds: string[]; // Client IDs, Page IDs, or '@handles' assigned to this user ('*' for ADMIN)
+  resetTokenHash?: string | null;
+  resetTokenExpiresAt?: string | null;
   createdAt: string;
   updatedAt: string;
 }
@@ -27,8 +29,13 @@ export interface SessionUser {
 
 export const TEAM_SESSION_COOKIE = 'koko_team_session';
 
+export function cleanEnvValue(val?: string | null): string {
+  if (!val) return '';
+  return val.trim().replace(/^["']|["']$/g, '').trim();
+}
+
 export function getSessionSecret(): string {
-  const envSecret = process.env.AUTH_SESSION_SECRET?.trim();
+  const envSecret = cleanEnvValue(process.env.AUTH_SESSION_SECRET);
   if (envSecret && envSecret.length >= 16) {
     return envSecret;
   }
@@ -92,8 +99,8 @@ export function verifyPassword(plain: string, storedHash: string): boolean {
 
 export function getDefaultTeamUsers(): TeamUserRecord[] {
   const now = new Date().toISOString();
-  const adminPass = process.env.ADMIN_PASSWORD?.trim() || 'KokoAdmin2026!';
-  const amPass = process.env.AM_DEFAULT_PASSWORD?.trim() || 'KokoTeam2026!';
+  const adminPass = cleanEnvValue(process.env.ADMIN_PASSWORD) || 'KokoAdmin2026!';
+  const amPass = cleanEnvValue(process.env.AM_DEFAULT_PASSWORD) || 'KokoTeam2026!';
 
   return [
     {
@@ -183,6 +190,10 @@ function mapPrismaTeamUser(row: any): TeamUserRecord {
     passwordHash: String(row.passwordHash),
     role: row.role === 'ADMIN' ? 'ADMIN' : 'ACCOUNT_MANAGER',
     assignedClientIds: assigned,
+    resetTokenHash: row.resetTokenHash ? String(row.resetTokenHash) : null,
+    resetTokenExpiresAt: row.resetTokenExpiresAt
+      ? new Date(row.resetTokenExpiresAt).toISOString()
+      : null,
     createdAt: row.createdAt ? new Date(row.createdAt).toISOString() : new Date().toISOString(),
     updatedAt: row.updatedAt ? new Date(row.updatedAt).toISOString() : new Date().toISOString(),
   };
@@ -254,6 +265,10 @@ export async function saveTeamUserAsync(user: TeamUserRecord): Promise<{
         passwordHash: user.passwordHash,
         role: user.role,
         assignedClientIds: user.assignedClientIds,
+        resetTokenHash: user.resetTokenHash ?? null,
+        resetTokenExpiresAt: user.resetTokenExpiresAt
+          ? new Date(user.resetTokenExpiresAt)
+          : null,
       },
       create: {
         id: user.id,
@@ -262,6 +277,10 @@ export async function saveTeamUserAsync(user: TeamUserRecord): Promise<{
         passwordHash: user.passwordHash,
         role: user.role,
         assignedClientIds: user.assignedClientIds,
+        resetTokenHash: user.resetTokenHash ?? null,
+        resetTokenExpiresAt: user.resetTokenExpiresAt
+          ? new Date(user.resetTokenExpiresAt)
+          : null,
       },
     });
     storage = 'postgres';
@@ -302,14 +321,14 @@ export async function deleteTeamUserAsync(id: string): Promise<void> {
   writeTeamUsersFallback(currentFallback.filter((u) => u.id !== id));
 }
 
-export async function authenticateTeamUser(
-  identifier: string,
-  password: string
-): Promise<SessionUser | null> {
+export function findTeamUserByIdentifier(
+  users: TeamUserRecord[],
+  identifier: string
+): TeamUserRecord | undefined {
   const cleanId = identifier.trim().toLowerCase().replace(/^@/, '');
-  const { users } = await getTeamUsersAsync();
+  const envAdminEmail = cleanEnvValue(process.env.ADMIN_EMAIL).toLowerCase();
 
-  const matched = users.find((u) => {
+  return users.find((u) => {
     const emailLower = u.email.toLowerCase();
     const localPart = emailLower.split('@')[0];
     const nameLower = u.name.toLowerCase();
@@ -318,7 +337,11 @@ export async function authenticateTeamUser(
       (cleanId === 'elijah' ||
         cleanId === 'elijah_kasumba' ||
         cleanId === 'admin' ||
-        cleanId === 'admin@kokodigitalstudio.com');
+        cleanId === 'elijah@kokodigital.com' ||
+        cleanId === 'elijah@kokodigitalstudio.com' ||
+        cleanId === 'admin@kokodigital.com' ||
+        cleanId === 'admin@kokodigitalstudio.com' ||
+        (Boolean(envAdminEmail) && cleanId === envAdminEmail));
 
     return (
       emailLower === cleanId ||
@@ -327,6 +350,22 @@ export async function authenticateTeamUser(
       isAdminAlias
     );
   });
+}
+
+function timingSafeStringMatch(input: string, expected: string): boolean {
+  if (!input || !expected) return false;
+  const a = Buffer.from(input.trim(), 'utf-8');
+  const b = Buffer.from(expected.trim(), 'utf-8');
+  if (a.length !== b.length) return false;
+  return crypto.timingSafeEqual(a, b);
+}
+
+export async function authenticateTeamUser(
+  identifier: string,
+  password: string
+): Promise<SessionUser | null> {
+  const { users } = await getTeamUsersAsync();
+  const matched = findTeamUserByIdentifier(users, identifier);
 
   if (!matched) return null;
 
@@ -335,15 +374,9 @@ export async function authenticateTeamUser(
 
   // If Management updated ADMIN_PASSWORD in Vercel Environment Variables, allow it for the primary Admin account
   // and immediately sync the new scrypt hash into PostgreSQL so env-based password resets always work.
-  if (
-    !isValid &&
-    matched.id === 'user_admin_elijah' &&
-    process.env.ADMIN_PASSWORD?.trim()
-  ) {
-    const envAdminPass = process.env.ADMIN_PASSWORD.trim();
-    const a = Buffer.from(password.trim(), 'utf-8');
-    const b = Buffer.from(envAdminPass, 'utf-8');
-    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+  const envAdminPass = cleanEnvValue(process.env.ADMIN_PASSWORD);
+  if (!isValid && matched.id === 'user_admin_elijah' && envAdminPass) {
+    if (timingSafeStringMatch(password, envAdminPass)) {
       isValid = true;
       const syncedAdmin: TeamUserRecord = {
         ...matched,
@@ -372,6 +405,124 @@ export async function authenticateTeamUser(
     name: matched.name,
     role: matched.role,
     assignedClientIds: matched.assignedClientIds || [],
+  };
+}
+
+/**
+ * Generates a 1-time, 15-minute password reset code (XXXX-XXXX) for a team member.
+ * Only Management (Admin) should invoke this via /api/auth/reset-password.
+ */
+export async function generateTeamResetCode(userId: string): Promise<{
+  code: string;
+  expiresAt: string;
+  email: string;
+  name: string;
+} | null> {
+  const { users } = await getTeamUsersAsync();
+  const target = users.find((u) => u.id === userId);
+  if (!target) return null;
+
+  const rawHex = crypto.randomBytes(4).toString('hex').toUpperCase();
+  const code = `${rawHex.slice(0, 4)}-${rawHex.slice(4, 8)}`;
+  const expiresAt = new Date(Date.now() + 15 * 60 * 1000).toISOString();
+
+  await saveTeamUserAsync({
+    ...target,
+    resetTokenHash: hashPassword(code.replace(/-/g, '')),
+    resetTokenExpiresAt: expiresAt,
+    updatedAt: new Date().toISOString(),
+  });
+
+  return {
+    code,
+    expiresAt,
+    email: target.email,
+    name: target.name,
+  };
+}
+
+/**
+ * Resets a team user's password using either:
+ * 1. A valid 1-time 15-minute Reset Code issued by Management, OR
+ * 2. A valid server-side Recovery Key (ADMIN_RECOVERY_KEY, CRON_SECRET, or AUTH_SESSION_SECRET from Vercel Env Vars)
+ */
+export async function resetTeamPassword(
+  identifier: string,
+  codeOrRecoveryKey: string,
+  newPassword: string
+): Promise<{ success: boolean; user?: SessionUser; error?: string }> {
+  const cleanCode = codeOrRecoveryKey.trim();
+  const cleanPass = newPassword.trim();
+
+  if (cleanPass.length < 6) {
+    return { success: false, error: 'New password must be at least 6 characters long.' };
+  }
+
+  const { users } = await getTeamUsersAsync();
+  const target = findTeamUserByIdentifier(users, identifier);
+  if (!target) {
+    return {
+      success: false,
+      error: 'No team account found for that email/username.',
+    };
+  }
+
+  let authorized = false;
+
+  // Path 1: Check unexpired 1-time Reset Code stored on the user record
+  if (target.resetTokenHash && target.resetTokenExpiresAt) {
+    const expMs = new Date(target.resetTokenExpiresAt).getTime();
+    if (!isNaN(expMs) && Date.now() <= expMs) {
+      const normalizedCode = cleanCode.toUpperCase().replace(/[^A-Z0-9]/g, '');
+      if (verifyPassword(normalizedCode, target.resetTokenHash)) {
+        authorized = true;
+      }
+    }
+  }
+
+  // Path 2: Check Vercel Recovery Secret (ADMIN_RECOVERY_KEY, CRON_SECRET, or AUTH_SESSION_SECRET)
+  if (!authorized) {
+    const recoverySecrets = [
+      cleanEnvValue(process.env.ADMIN_RECOVERY_KEY),
+      cleanEnvValue(process.env.CRON_SECRET),
+      cleanEnvValue(process.env.AUTH_SESSION_SECRET),
+    ].filter((s) => s.length >= 12);
+
+    for (const secret of recoverySecrets) {
+      if (timingSafeStringMatch(cleanCode, secret)) {
+        authorized = true;
+        break;
+      }
+    }
+  }
+
+  if (!authorized) {
+    return {
+      success: false,
+      error:
+        'Invalid or expired reset code / recovery secret. Ask Management for a fresh 15-minute reset code, or use your Vercel CRON_SECRET / AUTH_SESSION_SECRET.',
+    };
+  }
+
+  const updatedRecord: TeamUserRecord = {
+    ...target,
+    passwordHash: hashPassword(cleanPass),
+    resetTokenHash: null,
+    resetTokenExpiresAt: null,
+    updatedAt: new Date().toISOString(),
+  };
+
+  await saveTeamUserAsync(updatedRecord);
+
+  return {
+    success: true,
+    user: {
+      id: updatedRecord.id,
+      email: updatedRecord.email,
+      name: updatedRecord.name,
+      role: updatedRecord.role,
+      assignedClientIds: updatedRecord.assignedClientIds || [],
+    },
   };
 }
 

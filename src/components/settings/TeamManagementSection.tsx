@@ -11,6 +11,8 @@ import {
   Edit3,
   X,
   Lock,
+  KeyRound,
+  Copy,
 } from 'lucide-react';
 import { ClientData, MetaPageItem } from '@/lib/types';
 import { DEFAULT_VERIFIED_PAGES } from '@/lib/managedPages';
@@ -46,6 +48,16 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
   const [selectedAssignments, setSelectedAssignments] = useState<string[]>([]);
   const [isSaving, setIsSaving] = useState(false);
   const [errorMsg, setErrorMsg] = useState('');
+
+  // 1-Time Password Reset Code state (Admin-issued)
+  const [generatingCodeForId, setGeneratingCodeForId] = useState<string | null>(null);
+  const [activeResetCode, setActiveResetCode] = useState<{
+    code: string;
+    email: string;
+    name: string;
+    expiresAt: string;
+  } | null>(null);
+  const [copiedCode, setCopiedCode] = useState(false);
 
   const loadTeamMembers = async () => {
     setIsLoading(true);
@@ -180,6 +192,42 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
     }
   };
 
+  const handleGenerateResetCode = async (member: TeamMemberItem) => {
+    setGeneratingCodeForId(member.id);
+    try {
+      const res = await axios.post('/api/auth/reset-password', {
+        mode: 'GENERATE_CODE',
+        userId: member.id,
+      });
+      if (res.data?.success && res.data?.code) {
+        setActiveResetCode({
+          code: res.data.code,
+          email: res.data.email || member.email,
+          name: res.data.name || member.name,
+          expiresAt: res.data.expiresAt,
+        });
+        setCopiedCode(false);
+      } else {
+        alert(res.data?.error || 'Failed to generate reset code.');
+      }
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Could not generate reset code.');
+    } finally {
+      setGeneratingCodeForId(null);
+    }
+  };
+
+  const handleCopyResetCode = async () => {
+    if (!activeResetCode?.code) return;
+    try {
+      await navigator.clipboard.writeText(activeResetCode.code);
+      setCopiedCode(true);
+      setTimeout(() => setCopiedCode(false), 2500);
+    } catch {
+      // Clipboard fallback ignored
+    }
+  };
+
   const formatAssignedSummary = (assigned: string[]) => {
     if (assigned.includes('*')) return 'All Client Accounts & Pages (Full Admin Access)';
     const matchedLabels = assignableChannels
@@ -234,6 +282,46 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
         </button>
       </div>
 
+      {activeResetCode && (
+        <div className="p-4 rounded-2xl bg-emerald-50 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-3">
+            <div className="w-9 h-9 rounded-xl bg-emerald-600 text-white flex items-center justify-center shrink-0">
+              <KeyRound className="w-4 h-4" />
+            </div>
+            <div>
+              <div className="text-xs font-extrabold text-emerald-950">
+                1-Time Password Reset Code for {activeResetCode.name} ({activeResetCode.email})
+              </div>
+              <p className="text-[11px] text-emerald-800 mt-0.5">
+                Share this code with them to use under <strong>Forgot password?</strong> on the login page. Valid for 15 minutes (single use).
+              </p>
+            </div>
+          </div>
+
+          <div className="flex items-center gap-2 shrink-0">
+            <code className="px-3.5 py-2 rounded-xl bg-white border border-emerald-300 text-sm font-black font-mono tracking-widest text-emerald-950 select-all">
+              {activeResetCode.code}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopyResetCode}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold transition-colors cursor-pointer"
+            >
+              {copiedCode ? <Check className="w-3.5 h-3.5" /> : <Copy className="w-3.5 h-3.5" />}
+              {copiedCode ? 'Copied' : 'Copy'}
+            </button>
+            <button
+              type="button"
+              onClick={() => setActiveResetCode(null)}
+              aria-label="Dismiss reset code"
+              className="p-2 rounded-xl text-emerald-700 hover:bg-emerald-100 cursor-pointer"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+        </div>
+      )}
+
       {isLoading && members.length === 0 ? (
         <div className="py-6 text-center text-xs text-gray-400">Loading team members...</div>
       ) : (
@@ -268,6 +356,19 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
                     </span>
 
                     <div className="flex items-center gap-1">
+                      <button
+                        type="button"
+                        onClick={() => handleGenerateResetCode(m)}
+                        disabled={generatingCodeForId === m.id}
+                        title="Generate 15-min password reset code"
+                        className={`p-1.5 rounded-lg text-xs cursor-pointer transition-colors disabled:opacity-50 ${
+                          isAdmin
+                            ? 'text-amber-400 hover:text-amber-300 hover:bg-neutral-800'
+                            : 'text-emerald-600 hover:text-emerald-800 hover:bg-emerald-100'
+                        }`}
+                      >
+                        <KeyRound className="w-3.5 h-3.5" />
+                      </button>
                       <button
                         type="button"
                         onClick={() => openEditModal(m)}
