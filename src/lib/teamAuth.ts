@@ -329,7 +329,32 @@ export async function authenticateTeamUser(
   });
 
   if (!matched) return null;
-  if (!verifyPassword(password, matched.passwordHash)) return null;
+
+  // Check stored password hash first
+  let isValid = verifyPassword(password, matched.passwordHash);
+
+  // If Management updated ADMIN_PASSWORD in Vercel Environment Variables, allow it for the primary Admin account
+  // and immediately sync the new scrypt hash into PostgreSQL so env-based password resets always work.
+  if (
+    !isValid &&
+    matched.id === 'user_admin_elijah' &&
+    process.env.ADMIN_PASSWORD?.trim()
+  ) {
+    const envAdminPass = process.env.ADMIN_PASSWORD.trim();
+    const a = Buffer.from(password.trim(), 'utf-8');
+    const b = Buffer.from(envAdminPass, 'utf-8');
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      isValid = true;
+      const syncedAdmin: TeamUserRecord = {
+        ...matched,
+        passwordHash: hashPassword(envAdminPass),
+        updatedAt: new Date().toISOString(),
+      };
+      await saveTeamUserAsync(syncedAdmin).catch(() => {});
+    }
+  }
+
+  if (!isValid) return null;
 
   // Transparently upgrade legacy non-scrypt password hashes on successful login
   if (!matched.passwordHash.startsWith('scrypt:')) {
