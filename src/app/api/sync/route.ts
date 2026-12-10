@@ -407,6 +407,38 @@ export async function POST(request: Request) {
         : defaultNextSteps;
 
     const reportId = `report-${clientId}`;
+    let existingDbReview: any = null;
+    try {
+      existingDbReview = await prisma.monthlyReport.findUnique({
+        where: { id: reportId },
+        select: {
+          reviewStatus: true,
+          submittedBy: true,
+          submittedAt: true,
+          reviewedBy: true,
+          reviewedAt: true,
+          reviewNotes: true,
+        },
+      });
+    } catch {}
+
+    const preservedReviewStatus =
+      existingDbReview?.reviewStatus || existingStoredReport?.reviewStatus || 'DRAFT';
+    const preservedSubmittedBy =
+      existingDbReview?.submittedBy || existingStoredReport?.submittedBy || null;
+    const preservedSubmittedAt =
+      existingDbReview?.submittedAt?.toISOString?.() ||
+      existingStoredReport?.submittedAt ||
+      null;
+    const preservedReviewedBy =
+      existingDbReview?.reviewedBy || existingStoredReport?.reviewedBy || null;
+    const preservedReviewedAt =
+      existingDbReview?.reviewedAt?.toISOString?.() ||
+      existingStoredReport?.reviewedAt ||
+      null;
+    const preservedReviewNotes =
+      existingDbReview?.reviewNotes ?? existingStoredReport?.reviewNotes ?? null;
+
     const updatedReport = {
       id: reportId,
       clientId,
@@ -423,6 +455,12 @@ export async function POST(request: Request) {
       ttViews,
       ttViewsPctChange: ttPctChange,
       ttEngagementRate: ttEngagement,
+      reviewStatus: preservedReviewStatus,
+      submittedBy: preservedSubmittedBy,
+      submittedAt: preservedSubmittedAt,
+      reviewedBy: preservedReviewedBy,
+      reviewedAt: preservedReviewedAt,
+      reviewNotes: preservedReviewNotes,
       syncedPlatforms: {
         instagram: shouldSyncInstagram,
         tiktok: shouldSyncTikTok && Boolean(effectiveTtHandle),

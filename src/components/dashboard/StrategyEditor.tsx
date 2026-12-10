@@ -10,19 +10,28 @@ import {
   Printer,
   Lock,
   FileEdit,
+  Send,
 } from 'lucide-react';
+import { ReportReviewStatus } from '@/lib/types';
 
 interface StrategyEditorProps {
   reportId: string;
   initialGoals: string[];
   initialInsights: string[];
   initialNextSteps: string[];
+  reviewStatus?: ReportReviewStatus;
+  isReadOnly?: boolean;
   onSaveStrategy: (
     goals: string[],
     insights: string[],
     nextSteps: string[]
   ) => Promise<void>;
   onSaveAndPreview?: (
+    goals: string[],
+    insights: string[],
+    nextSteps: string[]
+  ) => Promise<void>;
+  onSubmitForReview?: (
     goals: string[],
     insights: string[],
     nextSteps: string[]
@@ -35,8 +44,11 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
   initialGoals,
   initialInsights,
   initialNextSteps,
+  reviewStatus = 'DRAFT',
+  isReadOnly = false,
   onSaveStrategy,
   onSaveAndPreview,
+  onSubmitForReview,
   onDownloadPdf,
 }) => {
   const [goals, setGoals] = useState<string[]>(initialGoals || []);
@@ -45,6 +57,7 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
 
   const [isSaving, setIsSaving] = useState(false);
   const [isPreviewing, setIsPreviewing] = useState(false);
+  const [isSubmittingReview, setIsSubmittingReview] = useState(false);
   const [savedSuccess, setSavedSuccess] = useState(false);
 
   useEffect(() => {
@@ -117,6 +130,19 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
     }
   };
 
+  const handleSaveAndSubmitReview = async () => {
+    if (!onSubmitForReview) return;
+    setIsSubmittingReview(true);
+    try {
+      const { cleanGoals, cleanInsights, cleanNextSteps } = getCleanLists();
+      await onSubmitForReview(cleanGoals, cleanInsights, cleanNextSteps);
+      setSavedSuccess(true);
+      setTimeout(() => setSavedSuccess(false), 3000);
+    } finally {
+      setIsSubmittingReview(false);
+    }
+  };
+
   return (
     <div className="w-full bg-white border border-gray-200 rounded-2xl p-6 shadow-sm mb-6">
       <div className="flex flex-col lg:flex-row lg:items-center justify-between gap-4 mb-6 pb-4 border-b border-gray-100">
@@ -128,52 +154,74 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
             </h2>
             <span className="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
               <Lock className="w-3 h-3 text-emerald-600" />
-              Pulled Metrics Read-Only • Commentary Editable
+              {isReadOnly
+                ? 'Approved by Management • Locked'
+                : 'Pulled Metrics Read-Only • Commentary Editable'}
             </span>
           </div>
           <p className="text-xs text-gray-500 mt-1">
-            Add your monthly Account Manager commentary for <strong>1. Goals</strong>,{' '}
-            <strong>2. Insights</strong>, and <strong>3. Next Steps</strong>, then click{' '}
-            <strong>Save &amp; Preview Report</strong> to review alongside live charts and download the PDF.
+            {isReadOnly
+              ? 'This report has been approved by Management. You can preview and download the final client PDF below.'
+              : 'Add your monthly Account Manager commentary for 1. Goals, 2. Insights, and 3. Next Steps, then preview or submit for Management approval.'}
           </p>
         </div>
 
         <div className="flex items-center flex-wrap gap-2">
-          <button
-            type="button"
-            onClick={handleSave}
-            disabled={isSaving || isPreviewing}
-            className="flex items-center gap-1.5 px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-900 text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-50"
-          >
-            {savedSuccess ? (
-              <>
-                <Check className="w-4 h-4 text-emerald-600" /> Saved to DB!
-              </>
-            ) : (
-              <>
-                <Save className="w-3.5 h-3.5" /> {isSaving ? 'Saving...' : 'Save Commentary'}
-              </>
+          {!isReadOnly && (
+            <button
+              type="button"
+              onClick={handleSave}
+              disabled={isSaving || isPreviewing || isSubmittingReview}
+              className="flex items-center gap-1.5 px-3.5 py-2 bg-gray-100 hover:bg-gray-200 text-gray-900 text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-50"
+            >
+              {savedSuccess ? (
+                <>
+                  <Check className="w-4 h-4 text-emerald-600" /> Saved to DB!
+                </>
+              ) : (
+                <>
+                  <Save className="w-3.5 h-3.5" /> {isSaving ? 'Saving...' : 'Save Draft'}
+                </>
+              )}
+            </button>
+          )}
+
+          {!isReadOnly &&
+            onSubmitForReview &&
+            (reviewStatus === 'DRAFT' || reviewStatus === 'REVISION_REQUESTED') && (
+              <button
+                type="button"
+                onClick={handleSaveAndSubmitReview}
+                disabled={isSaving || isPreviewing || isSubmittingReview}
+                className="flex items-center gap-1.5 px-3.5 py-2 bg-amber-500 hover:bg-amber-400 text-black text-xs font-extrabold rounded-xl transition-all cursor-pointer disabled:opacity-50 shadow-xs"
+              >
+                <Send className="w-3.5 h-3.5" />
+                {isSubmittingReview ? 'Submitting...' : 'Save & Submit for Review'}
+              </button>
             )}
-          </button>
 
           <button
             type="button"
             onClick={handleSaveAndOpenPreview}
-            disabled={isSaving || isPreviewing}
+            disabled={isSaving || isPreviewing || isSubmittingReview}
             className="flex items-center gap-1.5 px-4 py-2 bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold rounded-xl transition-all cursor-pointer disabled:opacity-50 shadow-xs"
           >
             <Eye className="w-3.5 h-3.5" />
-            {isPreviewing ? 'Opening Preview...' : 'Save & Preview Report →'}
+            {isPreviewing
+              ? 'Opening Preview...'
+              : isReadOnly
+              ? 'Preview Final Report →'
+              : 'Save & Preview Report →'}
           </button>
 
           {onDownloadPdf && (
             <button
               type="button"
               onClick={async () => {
-                await handleSave();
+                if (!isReadOnly) await handleSave();
                 onDownloadPdf();
               }}
-              disabled={isSaving || isPreviewing}
+              disabled={isSaving || isPreviewing || isSubmittingReview}
               className="flex items-center gap-1.5 px-3.5 py-2 bg-black hover:bg-gray-800 text-white text-xs font-bold rounded-xl transition-all cursor-pointer disabled:opacity-50"
             >
               <Printer className="w-3.5 h-3.5" />
@@ -191,14 +239,16 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
               <h3 className="text-sm font-bold tracking-wider text-gray-900 uppercase font-heading">
                 1. GOALS:
               </h3>
-              <button
-                type="button"
-                onClick={addGoal}
-                className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
-                title="Add Goal"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Goal
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addGoal}
+                  className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
+                  title="Add Goal"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Goal
+                </button>
+              )}
             </div>
             <div className="space-y-2">
               {goals.map((goal, idx) => (
@@ -206,18 +256,23 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
                   <span className="text-gray-400 font-bold mt-1 text-xs">•</span>
                   <textarea
                     rows={2}
+                    readOnly={isReadOnly}
                     value={goal}
                     onChange={(e) => handleGoalChange(idx, e.target.value)}
                     placeholder="Enter strategic goal..."
-                    className="w-full text-xs font-medium text-gray-800 bg-white border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none"
+                    className={`w-full text-xs font-medium text-gray-800 border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none ${
+                      isReadOnly ? 'bg-gray-100 cursor-not-allowed' : 'bg-white'
+                    }`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => removeGoal(idx)}
-                    className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => removeGoal(idx)}
+                      className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -231,14 +286,16 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
               <h3 className="text-sm font-bold tracking-wider text-gray-900 uppercase font-heading">
                 2. INSIGHTS:
               </h3>
-              <button
-                type="button"
-                onClick={addInsight}
-                className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
-                title="Add Insight"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Insight
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addInsight}
+                  className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
+                  title="Add Insight"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Insight
+                </button>
+              )}
             </div>
             <div className="space-y-2">
               {insights.map((insight, idx) => (
@@ -246,18 +303,23 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
                   <span className="text-gray-400 font-bold mt-1 text-xs">•</span>
                   <textarea
                     rows={2}
+                    readOnly={isReadOnly}
                     value={insight}
                     onChange={(e) => handleInsightChange(idx, e.target.value)}
                     placeholder="Enter performance insight..."
-                    className="w-full text-xs font-medium text-gray-800 bg-white border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none"
+                    className={`w-full text-xs font-medium text-gray-800 border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none ${
+                      isReadOnly ? 'bg-gray-100 cursor-not-allowed' : 'bg-white'
+                    }`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => removeInsight(idx)}
-                    className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => removeInsight(idx)}
+                      className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>
@@ -271,14 +333,16 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
               <h3 className="text-sm font-bold tracking-wider text-gray-900 uppercase font-heading">
                 3. NEXT STEPS:
               </h3>
-              <button
-                type="button"
-                onClick={addNextStep}
-                className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
-                title="Add Next Step"
-              >
-                <Plus className="w-3.5 h-3.5" /> Add Step
-              </button>
+              {!isReadOnly && (
+                <button
+                  type="button"
+                  onClick={addNextStep}
+                  className="inline-flex items-center gap-1 px-2 py-1 bg-white hover:bg-gray-200 border border-gray-200 rounded-lg text-[11px] font-bold text-gray-700 transition-all cursor-pointer"
+                  title="Add Next Step"
+                >
+                  <Plus className="w-3.5 h-3.5" /> Add Step
+                </button>
+              )}
             </div>
             <div className="space-y-2">
               {nextSteps.map((step, idx) => (
@@ -286,18 +350,23 @@ export const StrategyEditor: React.FC<StrategyEditorProps> = ({
                   <span className="text-gray-400 font-bold mt-1 text-xs">•</span>
                   <textarea
                     rows={2}
+                    readOnly={isReadOnly}
                     value={step}
                     onChange={(e) => handleNextStepChange(idx, e.target.value)}
                     placeholder="Enter actionable next step..."
-                    className="w-full text-xs font-medium text-gray-800 bg-white border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none"
+                    className={`w-full text-xs font-medium text-gray-800 border border-gray-300 rounded-lg p-2 focus:ring-black focus:border-black outline-none resize-none ${
+                      isReadOnly ? 'bg-gray-100 cursor-not-allowed' : 'bg-white'
+                    }`}
                   />
-                  <button
-                    type="button"
-                    onClick={() => removeNextStep(idx)}
-                    className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
-                  >
-                    <Trash2 className="w-3.5 h-3.5" />
-                  </button>
+                  {!isReadOnly && (
+                    <button
+                      type="button"
+                      onClick={() => removeNextStep(idx)}
+                      className="p-1 text-gray-400 hover:text-red-500 mt-1 transition-colors cursor-pointer"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  )}
                 </div>
               ))}
             </div>

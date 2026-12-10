@@ -239,6 +239,11 @@ export function getServerReport(clientId: string): MonthlyReportData | null {
   return store.reports?.[clientId] || null;
 }
 
+export function getAllServerReports(): MonthlyReportData[] {
+  const store = ensureStoreExists();
+  return Object.values(store.reports || {}).filter(Boolean);
+}
+
 export function getServerReportById(reportId: string): MonthlyReportData | null {
   if (!reportId) return null;
   const store = ensureStoreExists();

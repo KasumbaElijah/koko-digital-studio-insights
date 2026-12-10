@@ -47,6 +47,12 @@ model MonthlyReport {
   ttViews            BigInt?
   ttViewsPctChange   Float?
   ttEngagementRate   Float?
+  reviewStatus       String        @default("DRAFT") // 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REVISION_REQUESTED'
+  submittedBy        String?
+  submittedAt        DateTime?
+  reviewedBy         String?
+  reviewedAt         DateTime?
+  reviewNotes        String?
   posts              ContentPost[]
   createdAt          DateTime      @default(now())
 }

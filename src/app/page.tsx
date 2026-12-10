@@ -29,6 +29,10 @@ import { FormatBarChart } from '@/components/charts/FormatBarChart';
 import { DistributionPieChart } from '@/components/charts/DistributionPieChart';
 import { TopContentSection } from '@/components/dashboard/TopContentSection';
 import { StrategyEditor } from '@/components/dashboard/StrategyEditor';
+import {
+  ReportReviewBanner,
+  ApprovalQueueItem,
+} from '@/components/dashboard/ReportReviewBanner';
 import { PrintableReport } from '@/components/pdf/PrintableReport';
 import { ErrorBoundary } from '@/components/common/ErrorBoundary';
 import { Eye, Layers, Sparkles, Plus, AlertCircle } from 'lucide-react';
@@ -1417,6 +1421,97 @@ export default function DashboardPage() {
     }
   }, [isAdmin, currentUser, roleFilteredPages, activePageId]);
 
+  const [isUpdatingReview, setIsUpdatingReview] = useState(false);
+  const [approvalQueue, setApprovalQueue] = useState<ApprovalQueueItem[]>([]);
+
+  const fetchApprovalQueue = async () => {
+    if (!isAdmin) return;
+    try {
+      const res = await axios.get('/api/reports?summary=all');
+      if (res.data?.success && Array.isArray(res.data?.reports)) {
+        const items: ApprovalQueueItem[] = res.data.reports.map((r: any) => ({
+          id: r.id,
+          clientId: r.clientId,
+          clientName:
+            r.client?.name ||
+            clients.find((c) => c.id === r.clientId)?.name ||
+            r.clientId,
+          reviewStatus: r.reviewStatus || 'DRAFT',
+          submittedBy: r.submittedBy || null,
+          submittedAt: r.submittedAt || null,
+          reviewedBy: r.reviewedBy || null,
+        }));
+        setApprovalQueue(items);
+      }
+    } catch {}
+  };
+
+  useEffect(() => {
+    if (isAdmin && currentUser) {
+      fetchApprovalQueue();
+    }
+  }, [isAdmin, currentUser, clients.length]);
+
+  const handleReviewAction = async (
+    action: 'SUBMIT' | 'APPROVE' | 'REQUEST_REVISION' | 'REOPEN_DRAFT',
+    notes?: string,
+    overrideCommentary?: { goals: string[]; insights: string[]; nextSteps: string[] }
+  ) => {
+    if (!selectedClientId) return;
+    setIsUpdatingReview(true);
+    const targetReportId =
+      safeReport.id && safeReport.id !== 'report-empty'
+        ? safeReport.id
+        : `report-${selectedClientId}`;
+    try {
+      const res = await axios.post(`/api/report-details/${targetReportId}/review`, {
+        clientId: selectedClientId,
+        action,
+        reviewNotes: notes,
+        startDate,
+        endDate,
+        ...(overrideCommentary || {}),
+      });
+
+      if (res.data?.success && res.data?.report) {
+        const updated = res.data.report;
+        setReport((prev) => {
+          const merged = {
+            ...prev,
+            id: targetReportId,
+            ...(overrideCommentary || {}),
+            reviewStatus: updated.reviewStatus,
+            submittedBy: updated.submittedBy,
+            submittedAt: updated.submittedAt,
+            reviewedBy: updated.reviewedBy,
+            reviewedAt: updated.reviewedAt,
+            reviewNotes: updated.reviewNotes,
+          };
+          try {
+            localStorage.setItem(`koko_report_${selectedClientId}`, JSON.stringify(merged));
+          } catch {}
+          return merged;
+        });
+        if (isAdmin) {
+          fetchApprovalQueue();
+        }
+      }
+    } catch (err: any) {
+      alert(err.response?.data?.error || 'Could not update report review status.');
+    } finally {
+      setIsUpdatingReview(false);
+    }
+  };
+
+  const handleSaveAndSubmitReview = async (
+    goals: string[],
+    insights: string[],
+    nextSteps: string[]
+  ) => {
+    await handleSaveStrategy(goals, insights, nextSteps);
+    await handleReviewAction('SUBMIT', undefined, { goals, insights, nextSteps });
+  };
+
   const handleSaveAndPreviewStrategy = async (
     goals: string[],
     insights: string[],
@@ -1522,6 +1617,22 @@ export default function DashboardPage() {
               </div>
             ) : (
               <>
+                {/* Report Review & Approval Status Banner */}
+                <ReportReviewBanner
+                  clientName={selectedClient.name}
+                  reviewStatus={safeReport.reviewStatus || 'DRAFT'}
+                  submittedBy={safeReport.submittedBy}
+                  submittedAt={safeReport.submittedAt}
+                  reviewedBy={safeReport.reviewedBy}
+                  reviewedAt={safeReport.reviewedAt}
+                  reviewNotes={safeReport.reviewNotes}
+                  isAdmin={isAdmin}
+                  isUpdating={isUpdatingReview}
+                  onAction={(action, notes) => handleReviewAction(action, notes)}
+                  approvalQueue={approvalQueue}
+                  onSelectClientFromQueue={handleSelectClient}
+                />
+
                 {/* KPI Metrics Grid */}
                 <KPIGrid report={safeReport} />
 
@@ -1724,14 +1835,17 @@ export default function DashboardPage() {
                   isSyncing={isSyncing}
                 />
 
-                {/* Strategy Editors (Editable Goals, Insights, Next Steps + Save & Live Preview) */}
+                {/* Strategy Editors (Editable Goals, Insights, Next Steps + Save & Live Preview + Submit for Review) */}
                 <StrategyEditor
                   reportId={safeReport.id || 'report-default'}
                   initialGoals={safeReport.goals || []}
                   initialInsights={safeReport.insights || []}
                   initialNextSteps={safeReport.nextSteps || []}
+                  reviewStatus={safeReport.reviewStatus || 'DRAFT'}
+                  isReadOnly={!isAdmin && safeReport.reviewStatus === 'APPROVED'}
                   onSaveStrategy={handleSaveStrategy}
                   onSaveAndPreview={handleSaveAndPreviewStrategy}
+                  onSubmitForReview={handleSaveAndSubmitReview}
                   onDownloadPdf={handlePrintPdf}
                 />
               </>

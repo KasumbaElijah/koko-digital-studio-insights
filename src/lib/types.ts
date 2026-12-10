@@ -52,6 +52,8 @@ export interface ContentPostData {
   publishedAt: string;
 }
 
+export type ReportReviewStatus = 'DRAFT' | 'SUBMITTED' | 'APPROVED' | 'REVISION_REQUESTED';
+
 export interface MonthlyReportData {
   id: string;
   clientId: string;
@@ -69,6 +71,12 @@ export interface MonthlyReportData {
   ttViews: number | bigint;
   ttViewsPctChange: number;
   ttEngagementRate: number;
+  reviewStatus?: ReportReviewStatus;
+  submittedBy?: string | null;
+  submittedAt?: string | null;
+  reviewedBy?: string | null;
+  reviewedAt?: string | null;
+  reviewNotes?: string | null;
   posts: ContentPostData[];
   createdAt?: string;
 }
