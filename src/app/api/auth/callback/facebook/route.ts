@@ -66,9 +66,28 @@ export async function GET(request: Request) {
   }
 
   const redirectUri = `${origin}/api/auth/callback/facebook`;
-  const appId = '1532121481550639';
-  const appSecret = process.env.FACEBOOK_APP_SECRET?.trim() || '6986eab2100e2e9caf9d858650fb873f';
+  const appId = (
+    process.env.FACEBOOK_APP_ID ||
+    process.env.NEXT_PUBLIC_FACEBOOK_APP_ID ||
+    ''
+  ).trim();
+  const appSecret = (
+    process.env.FACEBOOK_APP_SECRET ||
+    process.env.INSTAGRAM_APP_SECRET ||
+    ''
+  ).trim();
   const cleanCode = code.replace(/#_.*$/, '');
+
+  if (!appId || !appSecret || appSecret.startsWith('mock_')) {
+    return new Response(
+      `<!DOCTYPE html><html><body style="font-family:sans-serif;text-align:center;padding:40px;background:#000;color:#fff;">
+        <h3>Configuration Error</h3>
+        <p style="color:#aaa;font-size:13px;">FACEBOOK_APP_ID and FACEBOOK_APP_SECRET must be configured in server environment variables.</p>
+        <a href="${origin}/settings" style="color:#34d399;">Return to Settings</a>
+      </body></html>`,
+      { status: 500, headers: { 'Content-Type': 'text/html' } }
+    );
+  }
 
   try {
     let accessToken: string = '';

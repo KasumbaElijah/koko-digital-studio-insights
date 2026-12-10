@@ -1,8 +1,33 @@
 import { NextResponse } from 'next/server';
 import { prisma, serializeData } from '@/lib/prisma';
 import { getServerClients, saveServerClient, deleteServerClient } from '@/lib/serverStore';
+import { getAuthenticatedUser } from '@/lib/teamAuth';
+
+export const dynamic = 'force-dynamic';
+
+function sanitizeClientResponse(client: any) {
+  if (!client) return client;
+  return {
+    ...client,
+    socialAccounts: Array.isArray(client.socialAccounts)
+      ? client.socialAccounts.map((sa: any) => {
+          const { accessToken, refreshToken, ...safe } = sa;
+          return {
+            ...safe,
+            accessToken: '',
+            hasAccessToken: Boolean(accessToken),
+          };
+        })
+      : [],
+  };
+}
 
 export async function GET() {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
+
   try {
     const clients = await prisma.client.findMany({
       include: {
@@ -29,18 +54,22 @@ export async function GET() {
           })),
         });
       });
-      return NextResponse.json(serializeData(clients));
+      return NextResponse.json(serializeData(clients).map(sanitizeClientResponse));
     }
 
     const fallbackClients = getServerClients();
-    return NextResponse.json(fallbackClients);
+    return NextResponse.json(fallbackClients.map(sanitizeClientResponse));
   } catch (error) {
     const fallbackClients = getServerClients();
-    return NextResponse.json(fallbackClients);
+    return NextResponse.json(fallbackClients.map(sanitizeClientResponse));
   }
 }
 
 export async function POST(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'Management (Admin) privileges required' }, { status: 403 });
+  }
   try {
     const body = await request.json();
     const { name, logoUrl } = body;
@@ -80,6 +109,11 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'Management (Admin) privileges required' }, { status: 403 });
+  }
+
   try {
     let clientId: string | null = null;
     try {

@@ -33,6 +33,7 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
   availablePages,
 }) => {
   const [members, setMembers] = useState<TeamMemberItem[]>([]);
+  const [storageBackend, setStorageBackend] = useState<'postgres' | 'fallback' | null>(null);
   const [isLoading, setIsLoading] = useState(false);
   const [showModal, setShowModal] = useState(false);
 
@@ -52,6 +53,7 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
       const res = await axios.get('/api/team');
       if (res.data?.success && Array.isArray(res.data?.users)) {
         setMembers(res.data.users);
+        if (res.data.storage) setStorageBackend(res.data.storage);
       }
     } catch {
       // Non-admin or initial load
@@ -197,13 +199,24 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
             <Users className="w-5 h-5 text-emerald-400" />
           </div>
           <div>
-            <div className="flex items-center gap-2">
+            <div className="flex items-center gap-2 flex-wrap">
               <h2 className="text-base sm:text-lg font-black text-gray-900 tracking-tight font-heading">
                 Team Roles & Account Manager Assignments
               </h2>
               <span className="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-200">
                 Invite-Only Access
               </span>
+              {storageBackend && (
+                <span
+                  className={`px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider border ${
+                    storageBackend === 'postgres'
+                      ? 'bg-emerald-100 text-emerald-800 border-emerald-200'
+                      : 'bg-gray-100 text-gray-700 border-gray-300'
+                  }`}
+                >
+                  {storageBackend === 'postgres' ? 'PostgreSQL Connected' : 'Local Fallback (Set Cloud DATABASE_URL)'}
+                </span>
+              )}
             </div>
             <p className="text-xs text-gray-500 mt-0.5">
               Assign specific client accounts and managed pages to each Account Manager. Public sign-ups are disabled.

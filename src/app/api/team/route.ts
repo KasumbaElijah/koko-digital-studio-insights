@@ -1,29 +1,24 @@
 import { NextResponse } from 'next/server';
-import { cookies } from 'next/headers';
 import {
-  TEAM_SESSION_COOKIE,
-  verifySessionToken,
-  getTeamUsers,
-  saveTeamUser,
-  deleteTeamUser,
+  getAuthenticatedUser,
+  getTeamUsersAsync,
+  saveTeamUserAsync,
+  deleteTeamUserAsync,
   hashPassword,
   TeamRole,
   TeamUserRecord,
 } from '@/lib/teamAuth';
-import { prisma } from '@/lib/prisma';
 
 export const dynamic = 'force-dynamic';
 
-function getCallerAdmin() {
-  const cookieStore = cookies();
-  const token = cookieStore.get(TEAM_SESSION_COOKIE)?.value;
-  const user = verifySessionToken(token);
+async function getCallerAdmin() {
+  const user = await getAuthenticatedUser();
   if (!user || user.role !== 'ADMIN') return null;
   return user;
 }
 
 export async function GET() {
-  const admin = getCallerAdmin();
+  const admin = await getCallerAdmin();
   if (!admin) {
     return NextResponse.json(
       { success: false, error: 'Management (Admin) access required.' },
@@ -31,12 +26,13 @@ export async function GET() {
     );
   }
 
-  const users = getTeamUsers().map(({ passwordHash, ...rest }) => rest);
-  return NextResponse.json({ success: true, users });
+  const { users, storage } = await getTeamUsersAsync();
+  const safeUsers = users.map(({ passwordHash, ...rest }) => rest);
+  return NextResponse.json({ success: true, storage, users: safeUsers });
 }
 
 export async function POST(request: Request) {
-  const admin = getCallerAdmin();
+  const admin = await getCallerAdmin();
   if (!admin) {
     return NextResponse.json(
       { success: false, error: 'Only Management (Admin) can invite or update team members.' },
@@ -55,14 +51,17 @@ export async function POST(request: Request) {
       );
     }
 
-    const existingUsers = getTeamUsers();
+    const { users: existingUsers } = await getTeamUsersAsync();
     const existing = existingUsers.find(
       (u) => u.id === id || u.email.toLowerCase() === String(email).trim().toLowerCase()
     );
 
-    if (!existing && (!password || String(password).trim().length < 4)) {
+    if (!existing && (!password || String(password).trim().length < 6)) {
       return NextResponse.json(
-        { success: false, error: 'A password (min 4 characters) is required when creating a new team member.' },
+        {
+          success: false,
+          error: 'A password (minimum 6 characters) is required when creating a new team member.',
+        },
         { status: 400 }
       );
     }
@@ -90,35 +89,15 @@ export async function POST(request: Request) {
       updatedAt: now,
     };
 
-    saveTeamUser(record);
+    const { user: savedRecord, storage } = await saveTeamUserAsync(record);
+    const { users: allUpdated } = await getTeamUsersAsync();
+    const { passwordHash: _ph, ...safeUser } = savedRecord;
 
-    try {
-      await prisma.teamUser.upsert({
-        where: { email: record.email },
-        update: {
-          name: record.name,
-          passwordHash: record.passwordHash,
-          role: record.role,
-          assignedClientIds: record.assignedClientIds,
-        },
-        create: {
-          id: record.id,
-          email: record.email,
-          name: record.name,
-          passwordHash: record.passwordHash,
-          role: record.role,
-          assignedClientIds: record.assignedClientIds,
-        },
-      });
-    } catch {
-      // Saved in serverStore
-    }
-
-    const { passwordHash: _ph, ...safeUser } = record;
     return NextResponse.json({
       success: true,
+      storage,
       user: safeUser,
-      users: getTeamUsers().map(({ passwordHash, ...rest }) => rest),
+      users: allUpdated.map(({ passwordHash, ...rest }) => rest),
     });
   } catch (error: any) {
     return NextResponse.json(
@@ -129,7 +108,7 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
-  const admin = getCallerAdmin();
+  const admin = await getCallerAdmin();
   if (!admin) {
     return NextResponse.json(
       { success: false, error: 'Only Management (Admin) can remove team members.' },
@@ -149,14 +128,12 @@ export async function DELETE(request: Request) {
     );
   }
 
-  deleteTeamUser(id);
-  try {
-    await prisma.teamUser.delete({ where: { id } });
-  } catch {}
+  await deleteTeamUserAsync(id);
+  const { users: remaining } = await getTeamUsersAsync();
 
   return NextResponse.json({
     success: true,
     deletedId: id,
-    users: getTeamUsers().map(({ passwordHash, ...rest }) => rest),
+    users: remaining.map(({ passwordHash, ...rest }) => rest),
   });
 }

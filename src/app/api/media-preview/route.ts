@@ -48,16 +48,21 @@ export async function GET(request: Request) {
         shortcode = match[1];
       }
 
-      // Try Meta oEmbed API with verified credentials
-      const VERIFIED_APP_ID = '1532121481550639';
-      const VERIFIED_APP_SECRET = '6986eab2100e2e9caf9d858650fb873f';
-      let appId = (process.env.FACEBOOK_APP_ID || process.env.INSTAGRAM_APP_ID || process.env.NEXT_PUBLIC_FACEBOOK_APP_ID || process.env.NEXT_PUBLIC_INSTAGRAM_APP_ID || VERIFIED_APP_ID).replace(/['"\s]/g, '');
-      if (!appId || appId === '1762099978384335' || appId.length < 5) appId = VERIFIED_APP_ID;
-      let appSecret = (process.env.FACEBOOK_APP_SECRET || process.env.INSTAGRAM_APP_SECRET || VERIFIED_APP_SECRET).replace(/['"\s]/g, '');
-      if (!appSecret || appSecret.length < 10) appSecret = VERIFIED_APP_SECRET;
-      if (appId === VERIFIED_APP_ID) appSecret = VERIFIED_APP_SECRET;
+      // Try Meta oEmbed API using server environment variables only
+      const appId = (
+        process.env.FACEBOOK_APP_ID ||
+        process.env.INSTAGRAM_APP_ID ||
+        process.env.NEXT_PUBLIC_FACEBOOK_APP_ID ||
+        process.env.NEXT_PUBLIC_INSTAGRAM_APP_ID ||
+        ''
+      ).replace(/['"\s]/g, '');
+      const appSecret = (
+        process.env.FACEBOOK_APP_SECRET ||
+        process.env.INSTAGRAM_APP_SECRET ||
+        ''
+      ).replace(/['"\s]/g, '');
 
-      if (appId && appSecret) {
+      if (appId && appSecret && !appSecret.startsWith('mock_') && appSecret.length >= 10) {
         try {
           const igOembedRes = await axios.get('https://graph.facebook.com/v19.0/instagram_oembed', {
             params: {

@@ -13,12 +13,12 @@ export async function GET() {
   try {
     const cookieStore = cookies();
     const token = cookieStore.get(TEAM_SESSION_COOKIE)?.value;
-    const user = verifySessionToken(token);
+    const user = await verifySessionToken(token);
     if (!user) {
       return NextResponse.json({ authenticated: false, user: null });
     }
     return NextResponse.json({ authenticated: true, user });
-  } catch (error) {
+  } catch {
     return NextResponse.json({ authenticated: false, user: null });
   }
 }
@@ -27,7 +27,7 @@ export async function POST(request: Request) {
   try {
     const body = await request.json();
     const { identifier, email, password } = body;
-    const loginId = (identifier || email || '').trim();
+    const loginId = String(identifier || email || '').trim();
 
     if (!loginId || !password) {
       return NextResponse.json(
@@ -36,7 +36,7 @@ export async function POST(request: Request) {
       );
     }
 
-    const user = authenticateTeamUser(loginId, String(password));
+    const user = await authenticateTeamUser(loginId, String(password));
     if (!user) {
       return NextResponse.json(
         {
@@ -54,7 +54,7 @@ export async function POST(request: Request) {
       user,
     });
 
-    // Set 30-day persistent HttpOnly cookie so team members stay logged in across page refreshes and browser restarts
+    // 30-day signed HttpOnly cookie so team members stay logged in across refreshes and restarts
     res.cookies.set(TEAM_SESSION_COOKIE, sessionToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === 'production',

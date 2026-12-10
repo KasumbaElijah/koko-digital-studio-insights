@@ -6,6 +6,7 @@ import {
   getServerReportById,
   saveServerReport,
 } from '@/lib/serverStore';
+import { getAuthenticatedUser } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -13,6 +14,10 @@ export async function GET(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
   try {
     try {
       const report = await prisma.monthlyReport.findUnique({
@@ -49,8 +54,15 @@ export async function PUT(
   request: Request,
   { params }: { params: { id: string } }
 ) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
+
   try {
     const body = await request.json();
+    const isAdmin = user.role === 'ADMIN';
+    // Account Managers can only edit Goals, Insights, and Next Steps — pulled posts & metrics remain strictly read-only
     const {
       clientId: bodyClientId,
       goals,
@@ -58,8 +70,8 @@ export async function PUT(
       nextSteps,
       startDate,
       endDate,
-      posts,
     } = body;
+    const posts = isAdmin ? body.posts : undefined;
 
     const inferredClientId =
       bodyClientId ||

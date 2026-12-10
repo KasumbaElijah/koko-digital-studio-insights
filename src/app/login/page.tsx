@@ -6,12 +6,10 @@ import axios from 'axios';
 import {
   Lock,
   ShieldCheck,
-  Users,
   Eye,
   EyeOff,
   AlertCircle,
   ArrowRight,
-  KeyRound,
 } from 'lucide-react';
 
 function LoginContent() {
@@ -41,7 +39,9 @@ function LoginContent() {
       });
 
       if (res.data?.success && res.data?.authenticated) {
-        router.push(nextPath);
+        // Prevent open redirects by allowing only internal relative paths
+        const safeNext = nextPath.startsWith('/') && !nextPath.startsWith('//') ? nextPath : '/';
+        router.push(safeNext);
         router.refresh();
       } else {
         setError(res.data?.error || 'Login failed.');
@@ -53,20 +53,6 @@ function LoginContent() {
       );
     } finally {
       setIsSubmitting(false);
-    }
-  };
-
-  const quickFillCredentials = (roleType: 'admin' | 'am_sarah' | 'am_david') => {
-    setError('');
-    if (roleType === 'admin') {
-      setIdentifier('elijah@kokodigitalstudio.com');
-      setPassword('KokoAdmin2026!');
-    } else if (roleType === 'am_sarah') {
-      setIdentifier('sarah@kokodigitalstudio.com');
-      setPassword('KokoTeam2026!');
-    } else {
-      setIdentifier('david@kokodigitalstudio.com');
-      setPassword('KokoTeam2026!');
     }
   };
 
@@ -105,9 +91,10 @@ function LoginContent() {
             <input
               type="text"
               required
+              autoComplete="username"
               value={identifier}
               onChange={(e) => setIdentifier(e.target.value)}
-              placeholder="e.g. elijah@kokodigitalstudio.com"
+              placeholder="name@kokodigitalstudio.com"
               className="w-full bg-neutral-900 border border-neutral-800 focus:border-emerald-500 rounded-xl px-4 py-3 text-xs font-semibold text-white placeholder-neutral-500 outline-none transition-all"
             />
           </div>
@@ -120,6 +107,7 @@ function LoginContent() {
               <input
                 type={showPassword ? 'text' : 'password'}
                 required
+                autoComplete="current-password"
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
                 placeholder="Enter your team password"
@@ -129,6 +117,7 @@ function LoginContent() {
                 type="button"
                 onClick={() => setShowPassword(!showPassword)}
                 className="absolute right-3 top-3 text-neutral-500 hover:text-neutral-300 cursor-pointer"
+                aria-label={showPassword ? 'Hide password' : 'Show password'}
               >
                 {showPassword ? <EyeOff className="w-4 h-4" /> : <Eye className="w-4 h-4" />}
               </button>
@@ -145,80 +134,14 @@ function LoginContent() {
           </button>
         </form>
 
-        {/* Quick Role Access Selector for Team Testing */}
-        <div className="mt-7 pt-5 border-t border-neutral-800/90 space-y-2.5">
-          <div className="flex items-center justify-between text-[11px] text-neutral-400 font-bold uppercase tracking-wider">
-            <span className="flex items-center gap-1.5">
-              <KeyRound className="w-3.5 h-3.5 text-amber-400" />
-              Team Role Quick Fill
-            </span>
-            <span className="text-[10px] text-emerald-400 font-semibold">30-Day Persistent Session</span>
-          </div>
-
-          <div className="grid grid-cols-1 gap-2">
-            <button
-              type="button"
-              onClick={() => quickFillCredentials('admin')}
-              className="w-full p-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-left flex items-center justify-between transition-all cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5">
-                <ShieldCheck className="w-4 h-4 text-amber-400 shrink-0" />
-                <div>
-                  <div className="text-xs font-extrabold text-white">
-                    Management (Admin) — Full Access
-                  </div>
-                  <div className="text-[10px] text-neutral-400">
-                    elijah@kokodigitalstudio.com • All accounts, APIs & team assignments
-                  </div>
-                </div>
-              </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-amber-500/20 text-amber-300 border border-amber-500/30">
-                Fill
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => quickFillCredentials('am_sarah')}
-              className="w-full p-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-left flex items-center justify-between transition-all cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5">
-                <Users className="w-4 h-4 text-emerald-400 shrink-0" />
-                <div>
-                  <div className="text-xs font-extrabold text-white">
-                    Sarah (Account Manager) — Assigned Only
-                  </div>
-                  <div className="text-[10px] text-neutral-400">
-                    sarah@kokodigitalstudio.com • Total Tools & Wadad Spa only
-                  </div>
-                </div>
-              </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-emerald-500/20 text-emerald-300 border border-emerald-500/30">
-                Fill
-              </span>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => quickFillCredentials('am_david')}
-              className="w-full p-2.5 rounded-xl bg-neutral-900 hover:bg-neutral-800 border border-neutral-800 text-left flex items-center justify-between transition-all cursor-pointer"
-            >
-              <div className="flex items-center gap-2.5">
-                <Users className="w-4 h-4 text-blue-400 shrink-0" />
-                <div>
-                  <div className="text-xs font-extrabold text-white">
-                    David (Account Manager) — Assigned Only
-                  </div>
-                  <div className="text-[10px] text-neutral-400">
-                    david@kokodigitalstudio.com • King Rhymes & Koko Studio only
-                  </div>
-                </div>
-              </div>
-              <span className="text-[10px] font-bold px-2 py-0.5 rounded bg-blue-500/20 text-blue-300 border border-blue-500/30">
-                Fill
-              </span>
-            </button>
-          </div>
+        <div className="mt-7 pt-5 border-t border-neutral-800/90 flex items-center justify-between text-[11px] text-neutral-400">
+          <span className="flex items-center gap-1.5 font-semibold">
+            <ShieldCheck className="w-4 h-4 text-emerald-400 shrink-0" />
+            Protected by HMAC HttpOnly Session
+          </span>
+          <span className="text-[10px] text-neutral-500 font-semibold">
+            Need access? Ask Management
+          </span>
         </div>
       </div>
     </div>

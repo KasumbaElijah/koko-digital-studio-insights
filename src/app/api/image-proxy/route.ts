@@ -3,6 +3,45 @@ import axios from 'axios';
 
 export const dynamic = 'force-dynamic';
 
+const ALLOWED_IMAGE_HOST_SUFFIXES = [
+  'cdninstagram.com',
+  'fbcdn.net',
+  'fbsbx.com',
+  'instagram.com',
+  'tiktokcdn.com',
+  'tiktokcdn-us.com',
+  'tiktokcdn-eu.com',
+  'tiktokv.com',
+  'ttwstatic.com',
+  'muscdn.com',
+  'ibytedtos.com',
+  'byteimg.com',
+];
+
+function isAllowedImageUrl(rawUrl: string): boolean {
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    const hostname = parsed.hostname.toLowerCase();
+
+    // Block raw IP addresses and localhost explicitly
+    if (
+      hostname === 'localhost' ||
+      /^\d{1,3}(\.\d{1,3}){3}$/.test(hostname) ||
+      hostname.includes(':')
+    ) {
+      return false;
+    }
+
+    return ALLOWED_IMAGE_HOST_SUFFIXES.some(
+      (suffix) => hostname === suffix || hostname.endsWith(`.${suffix}`)
+    );
+  } catch {
+    return false;
+  }
+}
+
 export async function GET(request: Request) {
   try {
     const { searchParams } = new URL(request.url);
@@ -12,43 +51,62 @@ export async function GET(request: Request) {
       return new NextResponse('Missing url query parameter', { status: 400 });
     }
 
-    // Do not proxy relative URLs
-    if (!targetUrl.startsWith('http://') && !targetUrl.startsWith('https://')) {
-      return new NextResponse('Invalid URL protocol', { status: 400 });
+    if (!isAllowedImageUrl(targetUrl)) {
+      return new NextResponse('Forbidden: Image host is not in the allowed social CDN allowlist', {
+        status: 403,
+      });
     }
 
     try {
-      const isTikTok = targetUrl.includes('tiktok') || targetUrl.includes('tiktokcdn');
-      const isInstagram = targetUrl.includes('instagram') || targetUrl.includes('fbcdn') || targetUrl.includes('cdninstagram');
+      const parsed = new URL(targetUrl);
+      const hostname = parsed.hostname.toLowerCase();
+      const isTikTok =
+        hostname.includes('tiktok') ||
+        hostname.includes('muscdn') ||
+        hostname.includes('byteimg') ||
+        hostname.includes('ttwstatic');
+      const isInstagram =
+        hostname.includes('instagram') ||
+        hostname.includes('fbcdn') ||
+        hostname.includes('cdninstagram');
 
       const response = await axios.get(targetUrl, {
         responseType: 'arraybuffer',
         timeout: 12000,
+        maxContentLength: 10 * 1024 * 1024, // 10MB cap
+        maxRedirects: 3,
         headers: {
-          'User-Agent': 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
-          Accept: 'image/avif,image/webp,image/apng,image/svg+xml,image/*,*/*;q=0.8',
+          'User-Agent':
+            'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
+          Accept: 'image/avif,image/webp,image/apng,image/*,*/*;q=0.8',
           ...(isTikTok ? { Referer: 'https://www.tiktok.com/' } : {}),
           ...(isInstagram ? { Referer: 'https://www.instagram.com/' } : {}),
         },
       });
 
-      const contentType = typeof response.headers['content-type'] === 'string' 
-        ? response.headers['content-type'] 
-        : 'image/jpeg';
+      const contentType =
+        typeof response.headers['content-type'] === 'string'
+          ? response.headers['content-type']
+          : 'image/jpeg';
+
+      // Ensure upstream actually returned an image
+      if (!contentType.toLowerCase().startsWith('image/')) {
+        return new NextResponse('Upstream response is not an image', { status: 415 });
+      }
+
       const buffer = Buffer.from(response.data);
 
       return new NextResponse(buffer, {
         status: 200,
         headers: {
           'Content-Type': contentType,
-          'Cache-Control': 'public, max-age=86400, stale-while-revalidate=604800',
-          'Access-Control-Allow-Origin': '*',
+          'Cache-Control': 'private, max-age=86400, stale-while-revalidate=604800',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     } catch (fetchErr: any) {
       console.warn('Image proxy upstream error for URL:', targetUrl, fetchErr?.message);
 
-      // Return a clean stylish SVG card fallback if remote image is dead or restricted
       const svgFallback = `
         <svg xmlns="http://www.w3.org/2000/svg" width="300" height="500" viewBox="0 0 300 500">
           <defs>
@@ -68,11 +126,12 @@ export async function GET(request: Request) {
         status: 200,
         headers: {
           'Content-Type': 'image/svg+xml',
-          'Cache-Control': 'public, max-age=3600',
+          'Cache-Control': 'private, max-age=3600',
+          'X-Content-Type-Options': 'nosniff',
         },
       });
     }
-  } catch (error: any) {
+  } catch {
     return new NextResponse('Internal Image Proxy Error', { status: 500 });
   }
 }

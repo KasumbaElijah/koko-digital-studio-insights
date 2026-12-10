@@ -3,10 +3,21 @@ import axios from 'axios';
 import { prisma } from '@/lib/prisma';
 import { MetaPageItem } from '@/lib/types';
 import { DEFAULT_VERIFIED_PAGES } from '@/lib/managedPages';
+import { getAuthenticatedUser } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
+function stripPageToken(page: MetaPageItem): MetaPageItem {
+  const { access_token, ...safe } = page;
+  return safe;
+}
+
 export async function GET(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+  }
+
   try {
     const url = new URL(request.url);
     const clientId = url.searchParams.get('clientId');
@@ -45,7 +56,7 @@ export async function GET(request: Request) {
     if (!accessToken || accessToken.startsWith('ig_direct_') || accessToken.startsWith('mock_') || accessToken === 'active_long_lived_token') {
       return NextResponse.json({
         success: true,
-        pages: verifiedManagedPages,
+        pages: verifiedManagedPages.map(stripPageToken),
         totalCount: verifiedManagedPages.length,
       });
     }
@@ -125,7 +136,7 @@ export async function GET(request: Request) {
 
     return NextResponse.json({
       success: true,
-      pages,
+      pages: pages.map(stripPageToken),
       totalCount: pages.length,
     });
   } catch (error: any) {
@@ -134,7 +145,7 @@ export async function GET(request: Request) {
     return NextResponse.json(
       {
         success: true,
-        pages: DEFAULT_VERIFIED_PAGES,
+        pages: DEFAULT_VERIFIED_PAGES.map(stripPageToken),
         totalCount: DEFAULT_VERIFIED_PAGES.length,
       },
       { status: 200 }
@@ -143,6 +154,14 @@ export async function GET(request: Request) {
 }
 
 export async function POST(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== 'ADMIN') {
+    return NextResponse.json(
+      { success: false, error: 'Management (Admin) privileges required' },
+      { status: 403 }
+    );
+  }
+
   try {
     const body = await request.json();
     const {

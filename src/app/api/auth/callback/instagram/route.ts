@@ -43,33 +43,28 @@ export async function GET(request: Request) {
     );
   }
 
-  const VERIFIED_APP_ID = '1532121481550639';
-  const VERIFIED_APP_SECRET = '6986eab2100e2e9caf9d858650fb873f';
-
-  let appId = (
+  const appId = (
     process.env.FACEBOOK_APP_ID ||
     process.env.NEXT_PUBLIC_FACEBOOK_APP_ID ||
     process.env.INSTAGRAM_APP_ID ||
     process.env.NEXT_PUBLIC_INSTAGRAM_APP_ID ||
-    VERIFIED_APP_ID
+    ''
   ).replace(/['"\s]/g, '');
 
-  if (!appId || appId === '1762099978384335' || appId.startsWith('mock_') || appId.length < 5) {
-    appId = VERIFIED_APP_ID;
-  }
-
-  let appSecret = (
+  const appSecret = (
     process.env.INSTAGRAM_APP_SECRET ||
     process.env.FACEBOOK_APP_SECRET ||
-    VERIFIED_APP_SECRET
+    ''
   ).replace(/['"\s]/g, '');
 
-  if (!appSecret || appSecret.startsWith('mock_') || appSecret.length < 10) {
-    appSecret = VERIFIED_APP_SECRET;
-  }
-
-  if (appId === VERIFIED_APP_ID) {
-    appSecret = VERIFIED_APP_SECRET;
+  if (!appId || !appSecret || appSecret.startsWith('mock_')) {
+    return new Response(
+      `<html><body style="font-family:sans-serif;text-align:center;padding:40px;">
+        <h2 style="color:#b00020;">Configuration Error</h2>
+        <p>INSTAGRAM_APP_ID and INSTAGRAM_APP_SECRET must be configured in server environment variables.</p>
+      </body></html>`,
+      { status: 500, headers: { 'Content-Type': 'text/html' } }
+    );
   }
 
   const redirectUri = `${origin}/api/auth/callback/instagram`;

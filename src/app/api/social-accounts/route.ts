@@ -7,10 +7,27 @@ import {
   deleteServerSocialAccount,
   setServerActiveClientId,
 } from '@/lib/serverStore';
+import { getAuthenticatedUser } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
+function stripAccountTokens(account: any) {
+  if (!account) return account;
+  const { accessToken, refreshToken, ...safe } = account;
+  return {
+    ...safe,
+    accessToken: '',
+    hasAccessToken: Boolean(accessToken),
+    hasRefreshToken: Boolean(refreshToken),
+  };
+}
+
 export async function GET(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
+
   let clientId: string | null = null;
   try {
     const { searchParams } = new URL(request.url);
@@ -20,7 +37,7 @@ export async function GET(request: Request) {
   }
 
   if (!clientId) {
-    return NextResponse.json(getServerSocialAccounts('all'));
+    return NextResponse.json(getServerSocialAccounts('all').map(stripAccountTokens));
   }
 
   try {
@@ -53,18 +70,22 @@ export async function GET(request: Request) {
           merged.push(sa);
         }
       });
-      return NextResponse.json(merged);
+      return NextResponse.json(merged.map(stripAccountTokens));
     }
 
     const fallbackAccounts = getServerSocialAccounts(clientId);
-    return NextResponse.json(fallbackAccounts);
+    return NextResponse.json(fallbackAccounts.map(stripAccountTokens));
   } catch (error) {
     const fallbackAccounts = getServerSocialAccounts(clientId);
-    return NextResponse.json(fallbackAccounts);
+    return NextResponse.json(fallbackAccounts.map(stripAccountTokens));
   }
 }
 
 export async function POST(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'Management (Admin) privileges required' }, { status: 403 });
+  }
   try {
     const body = await request.json();
     const {
@@ -166,7 +187,7 @@ export async function POST(request: Request) {
       console.warn('Prisma DB write notice (persisted in backend server store):', e);
     }
 
-    const res = NextResponse.json(responsePayload);
+    const res = NextResponse.json(stripAccountTokens(responsePayload));
     // Set persistent HttpOnly cookie so server knows the active client & connected session across restarts
     res.cookies.set('koko_http_active_client', clientId, {
       httpOnly: true,
@@ -183,6 +204,10 @@ export async function POST(request: Request) {
 }
 
 export async function DELETE(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user || user.role !== 'ADMIN') {
+    return NextResponse.json({ error: 'Management (Admin) privileges required' }, { status: 403 });
+  }
   let id: string | null = null;
   let clientId: string | null = null;
   let platform: string | null = null;
