@@ -25,6 +25,7 @@ interface ControlBarProps {
   availablePages?: MetaPageItem[];
   activePageId?: string;
   onSelectPage?: (page: MetaPageItem) => void;
+  isAdmin?: boolean;
 }
 
 export const ControlBar: React.FC<ControlBarProps> = ({
@@ -41,6 +42,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
   availablePages,
   activePageId,
   onSelectPage,
+  isAdmin = false,
 }) => {
   const setLast30Days = () => {
     const end = new Date();
@@ -74,13 +76,17 @@ export const ControlBar: React.FC<ControlBarProps> = ({
                 </option>
               ))}
             </select>
-          ) : (
+          ) : isAdmin ? (
             <Link
               href="/settings"
               className="inline-flex items-center gap-1.5 px-3 py-2 bg-black text-white text-xs font-bold rounded-xl hover:bg-gray-800 transition-all cursor-pointer"
             >
               + Add Client Account
             </Link>
+          ) : (
+            <span className="inline-flex items-center gap-1.5 px-3 py-2 bg-gray-100 text-gray-600 text-xs font-semibold rounded-xl border border-gray-200">
+              No Assigned Accounts
+            </span>
           )}
 
           {/* Instagram Badge */}
@@ -127,7 +133,7 @@ export const ControlBar: React.FC<ControlBarProps> = ({
             </span>
           ) : null}
 
-          {!connectedPlatforms?.instagram && !connectedPlatforms?.tiktok && (
+          {isAdmin && !connectedPlatforms?.instagram && !connectedPlatforms?.tiktok && (
             <Link
               href="/settings"
               className="hidden sm:inline-flex items-center gap-1 text-xs px-2.5 py-1 rounded-full bg-neutral-100 hover:bg-neutral-200 text-neutral-700 font-medium border border-neutral-200 transition-colors"

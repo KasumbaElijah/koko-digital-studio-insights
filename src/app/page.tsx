@@ -99,6 +99,8 @@ export default function DashboardPage() {
     role: 'ADMIN' | 'ACCOUNT_MANAGER';
     assignedClientIds: string[];
   } | null>(null);
+  const [allowedScope, setAllowedScope] = useState<string[]>([]);
+  const [authLoaded, setAuthLoaded] = useState(false);
   const [connectedPlatforms, setConnectedPlatforms] = useState<{
     instagram?: boolean;
     tiktok?: boolean;
@@ -107,17 +109,42 @@ export default function DashboardPage() {
     pageName?: string;
   }>({});
 
-  // Fetch logged-in team user role & assigned accounts
+  // Fetch logged-in team user role & server-resolved assigned account scope
   useEffect(() => {
     axios
       .get('/api/auth/session')
       .then((res) => {
         if (res.data?.authenticated && res.data?.user) {
           setCurrentUser(res.data.user);
+          if (Array.isArray(res.data?.allowedScope)) {
+            setAllowedScope(res.data.allowedScope);
+          } else {
+            setAllowedScope(res.data.user.assignedClientIds || []);
+          }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setAuthLoaded(true);
+      });
   }, []);
+
+  const isAdmin = currentUser?.role === 'ADMIN';
+
+  const allowedScopeSet = useMemo(() => {
+    const tokens = [
+      ...(allowedScope || []),
+      ...(currentUser?.assignedClientIds || []),
+    ]
+      .map((x) =>
+        String(x || '')
+          .toLowerCase()
+          .replace(/^@/, '')
+          .trim()
+      )
+      .filter(Boolean);
+    return new Set(tokens);
+  }, [allowedScope, currentUser]);
 
   // 1. Sync URL parameters on initial client mount, purge legacy cookies, & listen for OAuth messages
   useEffect(() => {
@@ -155,16 +182,17 @@ export default function DashboardPage() {
     return () => window.removeEventListener('message', handleMessage);
   }, [selectedClientId]);
 
-  // 2. Load connected platforms from localStorage & serverStore for active client
+  // 2. Load connected platforms from serverStore (and localStorage for Admins) for active client
   useEffect(() => {
     async function loadConnectedState() {
-      if (!selectedClientId) {
+      if (!authLoaded || !selectedClientId) {
         setConnectedPlatforms({});
+        setAvailablePages([]);
         return;
       }
 
       try {
-        // Fetch server-persisted accounts from API first
+        // Fetch server-persisted accounts from API first (strictly scoped by role on server)
         let serverAccounts: any[] = [];
         try {
           const res = await axios.get(`/api/social-accounts?clientId=${selectedClientId}`);
@@ -175,71 +203,95 @@ export default function DashboardPage() {
           // Server offline or network fallback
         }
 
-        const stored = localStorage.getItem('koko_connected_social_accounts');
-        let accounts: any[] = stored ? JSON.parse(stored) : [];
-
-        // Merge server accounts into localStorage accounts
-        if (serverAccounts.length > 0) {
-          serverAccounts.forEach((sa) => {
-            const idx = accounts.findIndex((a) => a.clientId === selectedClientId && a.platform === sa.platform);
-            if (idx >= 0) {
-              accounts[idx] = { ...accounts[idx], ...sa };
-            } else {
-              accounts.push(sa);
-            }
-          });
-          try {
-            localStorage.setItem('koko_connected_social_accounts', JSON.stringify(accounts));
-          } catch (e) {}
+        let accounts: any[] = [];
+        if (isAdmin) {
+          const stored = localStorage.getItem('koko_connected_social_accounts');
+          accounts = stored ? JSON.parse(stored) : [];
+          // Merge server accounts into localStorage accounts
+          if (serverAccounts.length > 0) {
+            serverAccounts.forEach((sa) => {
+              const idx = accounts.findIndex((a) => a.clientId === selectedClientId && a.platform === sa.platform);
+              if (idx >= 0) {
+                accounts[idx] = { ...accounts[idx], ...sa };
+              } else {
+                accounts.push(sa);
+              }
+            });
+            try {
+              localStorage.setItem('koko_connected_social_accounts', JSON.stringify(accounts));
+            } catch (e) {}
+          }
+        } else {
+          // Account Managers strictly rely on server-scoped social accounts so Admin localStorage never bleeds over
+          accounts = serverAccounts;
         }
 
         const currentClientId = selectedClientId;
         let ig: any = accounts.find((a) => a.clientId === currentClientId && a.platform === 'instagram');
         let tt: any = accounts.find((a) => a.clientId === currentClientId && a.platform === 'tiktok');
 
-        const directIg = localStorage.getItem(`koko_active_ig_token_${currentClientId}`);
-        const directAcct = localStorage.getItem(`koko_active_ig_account_${currentClientId}`);
-        const directUser = localStorage.getItem(`koko_active_ig_username_${currentClientId}`);
-        const activePage = localStorage.getItem(`koko_active_page_id_${currentClientId}`);
-        const activePageName = localStorage.getItem(`koko_active_page_name_${currentClientId}`);
+        const directIg = isAdmin ? localStorage.getItem(`koko_active_ig_token_${currentClientId}`) : null;
+        const directAcct = isAdmin ? localStorage.getItem(`koko_active_ig_account_${currentClientId}`) : null;
+        const directUser = isAdmin ? localStorage.getItem(`koko_active_ig_username_${currentClientId}`) : null;
+        const activePage = isAdmin
+          ? localStorage.getItem(`koko_active_page_id_${currentClientId}`)
+          : ig?.pageId || null;
+        const activePageName = isAdmin
+          ? localStorage.getItem(`koko_active_page_name_${currentClientId}`)
+          : ig?.pageName || null;
 
-        const directTtToken = localStorage.getItem(`koko_active_tt_token_${currentClientId}`);
-        const directTtAcct = localStorage.getItem(`koko_active_tt_account_${currentClientId}`);
-        const directTtUser = localStorage.getItem(`koko_active_tt_username_${currentClientId}`);
+        const directTtToken = isAdmin ? localStorage.getItem(`koko_active_tt_token_${currentClientId}`) : null;
+        const directTtAcct = isAdmin ? localStorage.getItem(`koko_active_tt_account_${currentClientId}`) : null;
+        const directTtUser = isAdmin ? localStorage.getItem(`koko_active_tt_username_${currentClientId}`) : null;
 
-        // Fallback to client-scoped persistent cookies ONLY
-        const ttCookieMatch = typeof document !== 'undefined'
-          ? document.cookie.match(new RegExp(`koko_session_tt_account_${currentClientId}=([^;]+)`))
-          : null;
+        // Fallback to client-scoped persistent cookies ONLY for Admins
+        const ttCookieMatch =
+          isAdmin && typeof document !== 'undefined'
+            ? document.cookie.match(new RegExp(`koko_session_tt_account_${currentClientId}=([^;]+)`))
+            : null;
         const ttCookieAcct = ttCookieMatch ? decodeURIComponent(ttCookieMatch[1].trim()) : null;
 
-        const igCookieMatch = typeof document !== 'undefined'
-          ? document.cookie.match(new RegExp(`koko_session_ig_account_${currentClientId}=([^;]+)`))
-          : null;
+        const igCookieMatch =
+          isAdmin && typeof document !== 'undefined'
+            ? document.cookie.match(new RegExp(`koko_session_ig_account_${currentClientId}=([^;]+)`))
+            : null;
         const igCookieAcct = igCookieMatch ? decodeURIComponent(igCookieMatch[1].trim()) : null;
 
         setActivePageId(activePage || '');
 
-        // Load cached Meta pages if available
+        // Load Meta pages (Admins may use cached pages; Account Managers strictly use server-scoped pages)
         try {
-          const storedPages = localStorage.getItem(`koko_meta_available_pages_${currentClientId}`);
-          if (storedPages) {
-            const parsedPages = JSON.parse(storedPages);
-            if (Array.isArray(parsedPages)) {
-              const cleanedPages = sanitizeMetaPages(parsedPages);
-              setAvailablePages(cleanedPages);
-              localStorage.setItem(`koko_meta_available_pages_${currentClientId}`, JSON.stringify(cleanedPages));
-            }
-          } else if (ig || directIg) {
-            // Lazy fetch from API in background
-            axios.get(`/api/social-accounts/meta-pages?clientId=${currentClientId}`).then((res) => {
-              if (currentClientId !== selectedClientId) return;
-              if (res.data?.success && Array.isArray(res.data?.pages)) {
-                const cleanedPages = sanitizeMetaPages(res.data.pages);
+          if (isAdmin) {
+            const storedPages = localStorage.getItem(`koko_meta_available_pages_${currentClientId}`);
+            if (storedPages) {
+              const parsedPages = JSON.parse(storedPages);
+              if (Array.isArray(parsedPages)) {
+                const cleanedPages = sanitizeMetaPages(parsedPages);
                 setAvailablePages(cleanedPages);
                 localStorage.setItem(`koko_meta_available_pages_${currentClientId}`, JSON.stringify(cleanedPages));
               }
-            }).catch(() => {});
+            } else if (ig || directIg) {
+              axios.get(`/api/social-accounts/meta-pages?clientId=${currentClientId}`).then((res) => {
+                if (currentClientId !== selectedClientId) return;
+                if (res.data?.success && Array.isArray(res.data?.pages)) {
+                  const cleanedPages = sanitizeMetaPages(res.data.pages);
+                  setAvailablePages(cleanedPages);
+                  localStorage.setItem(`koko_meta_available_pages_${currentClientId}`, JSON.stringify(cleanedPages));
+                }
+              }).catch(() => {});
+            }
+          } else {
+            // Strictly fetch role-filtered pages from server for Account Managers
+            axios.get(`/api/social-accounts/meta-pages?clientId=${currentClientId}`).then((res) => {
+              if (currentClientId !== selectedClientId) return;
+              if (res.data?.success && Array.isArray(res.data?.pages)) {
+                setAvailablePages(sanitizeMetaPages(res.data.pages));
+              } else {
+                setAvailablePages([]);
+              }
+            }).catch(() => {
+              setAvailablePages([]);
+            });
           }
         } catch (e) {}
 
@@ -286,8 +338,8 @@ export default function DashboardPage() {
           pageName: effectivePageName,
         });
 
-        // Ensure availablePages is populated so ControlBar dropdown is immediately active
-        if (hasInstagram) {
+        // Ensure availablePages is populated so ControlBar dropdown is immediately active (strictly scoped for Account Managers)
+        if (hasInstagram && isAdmin) {
           try {
             const storedPages = localStorage.getItem(`koko_meta_available_pages_${currentClientId}`);
             let parsedPages: MetaPageItem[] = storedPages ? sanitizeMetaPages(JSON.parse(storedPages)) : [];
@@ -482,10 +534,12 @@ export default function DashboardPage() {
       }
     }
     loadConnectedState();
-  }, [selectedClientId]);
+  }, [selectedClientId, authLoaded, isAdmin]);
 
-  // 3. Load client list from DB + localStorage, strictly filtering out deleted & mock accounts
+  // 3. Load client list from DB (strictly server-scoped for Account Managers; Admins also merge localStorage)
   useEffect(() => {
+    if (!authLoaded) return;
+
     async function fetchClients() {
       let deletedIds: string[] = ['client-bulungi-town', 'client-safi-bay'];
       try {
@@ -511,40 +565,43 @@ export default function DashboardPage() {
         console.warn('API fetch clients error:', err);
       }
 
-      try {
-        const localCustom = localStorage.getItem('koko_custom_clients');
-        if (localCustom) {
-          const parsed: ClientData[] = JSON.parse(localCustom);
-          const validCustom = parsed.filter((c) => !deletedSet.has(c.id));
-          localStorage.setItem('koko_custom_clients', JSON.stringify(validCustom));
-
-          const existingIds = new Set(base.map((c) => c.id));
-          const newOnes = validCustom.filter((c) => !existingIds.has(c.id));
-          base = [...base, ...newOnes];
-        }
-      } catch (e) {
-        console.warn('localStorage custom clients parse error:', e);
-      }
-
-      if (typeof window !== 'undefined') {
+      // Only Admins merge browser localStorage custom clients or arbitrary URL clientId overrides
+      if (isAdmin) {
         try {
-          const params = new URLSearchParams(window.location.search);
-          const urlCid = params.get('clientId');
-          if (urlCid && !deletedSet.has(urlCid) && !base.some((c) => c.id === urlCid)) {
-            base.push({
-              id: urlCid,
-              name: 'Connected Client',
-              logoUrl: '/logos/default.svg',
-              createdAt: new Date().toISOString(),
-              socialAccounts: [],
-            });
+          const localCustom = localStorage.getItem('koko_custom_clients');
+          if (localCustom) {
+            const parsed: ClientData[] = JSON.parse(localCustom);
+            const validCustom = parsed.filter((c) => !deletedSet.has(c.id));
+            localStorage.setItem('koko_custom_clients', JSON.stringify(validCustom));
+
+            const existingIds = new Set(base.map((c) => c.id));
+            const newOnes = validCustom.filter((c) => !existingIds.has(c.id));
+            base = [...base, ...newOnes];
           }
-        } catch (e) {}
+        } catch (e) {
+          console.warn('localStorage custom clients parse error:', e);
+        }
+
+        if (typeof window !== 'undefined') {
+          try {
+            const params = new URLSearchParams(window.location.search);
+            const urlCid = params.get('clientId');
+            if (urlCid && !deletedSet.has(urlCid) && !base.some((c) => c.id === urlCid)) {
+              base.push({
+                id: urlCid,
+                name: 'Connected Client',
+                logoUrl: '/logos/default.svg',
+                createdAt: new Date().toISOString(),
+                socialAccounts: [],
+              });
+            }
+          } catch (e) {}
+        }
       }
 
       setClients(base);
 
-      // Select active client ID with persistence
+      // Select active client ID strictly within the user's allowed clients list
       setSelectedClientId((prev) => {
         if (prev && base.some((c) => c.id === prev)) {
           return prev;
@@ -554,22 +611,30 @@ export default function DashboardPage() {
           return saved;
         }
         const firstId = base[0]?.id || '';
-        if (firstId && typeof window !== 'undefined') {
+        if (typeof window !== 'undefined') {
           try {
-            localStorage.setItem('koko_selected_client_id', firstId);
-            document.cookie = `koko_selected_client_id=${encodeURIComponent(firstId)}; path=/; max-age=31536000; SameSite=Lax`;
+            if (firstId) {
+              localStorage.setItem('koko_selected_client_id', firstId);
+              document.cookie = `koko_selected_client_id=${encodeURIComponent(firstId)}; path=/; max-age=31536000; SameSite=Lax`;
+            } else {
+              localStorage.removeItem('koko_selected_client_id');
+            }
           } catch (e) {}
         }
         return firstId;
       });
     }
     fetchClients();
-  }, []);
+  }, [authLoaded, isAdmin]);
 
-  // 4. Fetch report data when client or dates change
+  const isSelectedClientAllowed = Boolean(
+    authLoaded && selectedClientId && clients.some((c) => c.id === selectedClientId)
+  );
+
+  // 4. Fetch report data when an authorized client or dates change
   useEffect(() => {
     async function fetchReport() {
-      if (!selectedClientId) {
+      if (!isSelectedClientAllowed) {
         setReport(EMPTY_REPORT);
         return;
       }
@@ -661,7 +726,7 @@ export default function DashboardPage() {
       }
     }
     fetchReport();
-  }, [selectedClientId, startDate, endDate]);
+  }, [selectedClientId, startDate, endDate, isSelectedClientAllowed]);
 
   const selectedClient = clients.find((c) => c.id === selectedClientId) ||
     clients[0] || {
@@ -1362,45 +1427,43 @@ export default function DashboardPage() {
     }, 450);
   };
 
-  const isAdmin = !currentUser || currentUser.role === 'ADMIN';
-
-  // Filter selectable pages & clients based on Account Manager assignments
+  // Filter selectable pages strictly based on Account Manager assignments (never fall back to all pages)
   const roleFilteredPages = useMemo(() => {
-    if (isAdmin || !currentUser || currentUser.assignedClientIds.includes('*')) {
+    if (!authLoaded) return [];
+    if (isAdmin || allowedScopeSet.has('*')) {
       return availablePages;
     }
-    const assignedSet = new Set(
-      (currentUser.assignedClientIds || []).map((x) =>
-        String(x || '')
-          .toLowerCase()
-          .replace(/^@/, '')
-          .trim()
-      )
-    );
-    const filtered = availablePages.filter((p) => {
-      const pid = String(p.id || '').toLowerCase();
-      const pname = String(p.name || '').toLowerCase();
+    if (allowedScopeSet.size === 0) {
+      return [];
+    }
+    return availablePages.filter((p) => {
+      const pid = String(p.id || '').toLowerCase().trim();
+      const pname = String(p.name || '').toLowerCase().trim();
+      const igId = String(p.instagramBusinessAccount?.id || '').toLowerCase().trim();
       const igUser = String(p.instagramBusinessAccount?.username || '')
         .toLowerCase()
-        .replace(/^@/, '');
+        .replace(/^@/, '')
+        .trim();
       return (
-        assignedSet.has(pid) ||
-        assignedSet.has(pname) ||
-        (igUser && assignedSet.has(igUser))
+        allowedScopeSet.has(pid) ||
+        allowedScopeSet.has(pname) ||
+        (igId && allowedScopeSet.has(igId)) ||
+        (igUser && allowedScopeSet.has(igUser))
       );
     });
-    return filtered.length > 0 ? filtered : availablePages;
-  }, [availablePages, currentUser, isAdmin]);
+  }, [availablePages, authLoaded, isAdmin, allowedScopeSet]);
 
-  // Automatically switch Account Manager to their first assigned page if current page is not assigned to them
+  // Automatically switch Account Manager to an assigned page ONLY if the current pageId is outside their allowed scope
   useEffect(() => {
-    if (!isAdmin && currentUser && roleFilteredPages.length > 0) {
-      const currentIsAllowed = roleFilteredPages.some((p) => p.id === activePageId);
-      if (!currentIsAllowed) {
-        handleSelectPage(roleFilteredPages[0]);
-      }
+    if (!authLoaded || isAdmin || !currentUser || roleFilteredPages.length === 0) return;
+    const cleanActive = String(activePageId || '').toLowerCase().trim();
+    const currentIsAllowed =
+      roleFilteredPages.some((p) => p.id === activePageId) ||
+      (Boolean(cleanActive) && allowedScopeSet.has(cleanActive));
+    if (!currentIsAllowed) {
+      handleSelectPage(roleFilteredPages[0]);
     }
-  }, [isAdmin, currentUser, roleFilteredPages, activePageId]);
+  }, [authLoaded, isAdmin, currentUser, roleFilteredPages, activePageId, allowedScopeSet]);
 
   const [isUpdatingReview, setIsUpdatingReview] = useState(false);
   const [approvalQueue, setApprovalQueue] = useState<ApprovalQueueItem[]>([]);
@@ -1536,6 +1599,7 @@ export default function DashboardPage() {
             availablePages={roleFilteredPages}
             activePageId={activePageId}
             onSelectPage={handleSelectPage}
+            isAdmin={isAdmin}
           />
 
           {/* Mode Switcher Tabs */}
@@ -1577,24 +1641,32 @@ export default function DashboardPage() {
         {/* DASHBOARD VIEW */}
         {activeTab === 'dashboard' && (
           <div className="no-print space-y-6">
-            {clients.length === 0 ? (
+            {!authLoaded ? (
+              <div className="bg-white border border-gray-200 rounded-3xl p-10 text-center shadow-sm max-w-2xl mx-auto my-8">
+                <p className="text-xs font-semibold text-gray-500">Loading your assigned client workspaces...</p>
+              </div>
+            ) : clients.length === 0 ? (
               <div className="bg-white border border-gray-200 rounded-3xl p-10 sm:p-12 text-center shadow-sm max-w-2xl mx-auto my-8">
                 <div className="w-16 h-16 bg-neutral-100 rounded-2xl flex items-center justify-center mx-auto mb-5 text-gray-800">
                   <AlertCircle className="w-8 h-8 text-neutral-500" />
                 </div>
                 <h3 className="text-xl sm:text-2xl font-bold text-gray-900 font-heading mb-2">
-                  No Client Accounts Found
+                  {isAdmin ? 'No Client Accounts Found' : 'No Client Accounts Assigned Yet'}
                 </h3>
                 <p className="text-xs sm:text-sm text-gray-500 leading-relaxed max-w-md mx-auto mb-6">
-                  Default mock accounts have been removed. Create your first client account in Settings to connect real Instagram and TikTok profiles and generate live analytics reports.
+                  {isAdmin
+                    ? 'Create your first client account in Settings to connect real Instagram and TikTok profiles and generate live analytics reports.'
+                    : 'Your Account Manager profile currently has no client accounts assigned. Ask Management to assign your client workspaces in OAuth & Team Admin.'}
                 </p>
-                <Link
-                  href="/settings"
-                  className="inline-flex items-center gap-2 px-6 py-3 bg-black hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer active:scale-98"
-                >
-                  <Plus className="w-4 h-4" />
-                  Add Client Account in Settings
-                </Link>
+                {isAdmin && (
+                  <Link
+                    href="/settings"
+                    className="inline-flex items-center gap-2 px-6 py-3 bg-black hover:bg-neutral-800 text-white text-xs font-bold rounded-xl transition-all shadow-sm cursor-pointer active:scale-98"
+                  >
+                    <Plus className="w-4 h-4" />
+                    Add Client Account in Settings
+                  </Link>
+                )}
               </div>
             ) : (
               <>

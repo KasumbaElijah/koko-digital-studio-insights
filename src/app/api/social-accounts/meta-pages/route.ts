@@ -3,7 +3,11 @@ import axios from 'axios';
 import { prisma } from '@/lib/prisma';
 import { MetaPageItem } from '@/lib/types';
 import { DEFAULT_VERIFIED_PAGES } from '@/lib/managedPages';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import {
+  getAuthenticatedUser,
+  getUserAllowedScopeSetAsync,
+  matchesAllowedScope,
+} from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -12,16 +16,38 @@ function stripPageToken(page: MetaPageItem): MetaPageItem {
   return safe;
 }
 
+function filterPagesByScope(pages: MetaPageItem[], allowed: Set<string> | '*'): MetaPageItem[] {
+  if (allowed === '*') return pages.map(stripPageToken);
+  if (allowed.size === 0) return [];
+  return pages
+    .filter((p) =>
+      matchesAllowedScope(allowed, [
+        p.id,
+        p.name,
+        p.instagramBusinessAccount?.id,
+        p.instagramBusinessAccount?.username,
+        p.instagramBusinessAccount?.name,
+      ])
+    )
+    .map(stripPageToken);
+}
+
 export async function GET(request: Request) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
   }
 
+  const allowed = await getUserAllowedScopeSetAsync(user);
+
   try {
     const url = new URL(request.url);
     const clientId = url.searchParams.get('clientId');
     let accessToken = url.searchParams.get('accessToken') || '';
+
+    if (clientId && allowed !== '*' && !matchesAllowedScope(allowed, [clientId])) {
+      return NextResponse.json({ success: true, pages: [], totalCount: 0 });
+    }
 
     // If access token not passed directly, look up from serverStore or Prisma
     if (!accessToken && clientId) {
@@ -54,10 +80,11 @@ export async function GET(request: Request) {
     }));
 
     if (!accessToken || accessToken.startsWith('ig_direct_') || accessToken.startsWith('mock_') || accessToken === 'active_long_lived_token') {
+      const scopedPages = filterPagesByScope(verifiedManagedPages, allowed);
       return NextResponse.json({
         success: true,
-        pages: verifiedManagedPages.map(stripPageToken),
-        totalCount: verifiedManagedPages.length,
+        pages: scopedPages,
+        totalCount: scopedPages.length,
       });
     }
 
@@ -134,19 +161,21 @@ export async function GET(request: Request) {
       }
     });
 
+    const scopedPages = filterPagesByScope(pages, allowed);
     return NextResponse.json({
       success: true,
-      pages: pages.map(stripPageToken),
-      totalCount: pages.length,
+      pages: scopedPages,
+      totalCount: scopedPages.length,
     });
   } catch (error: any) {
     const errorDetails = error.response?.data?.error?.message || error.message || 'Unknown Meta API error';
     console.warn('Error fetching Meta pages, returning verified managed pages:', errorDetails);
+    const scopedFallback = filterPagesByScope(DEFAULT_VERIFIED_PAGES, allowed);
     return NextResponse.json(
       {
         success: true,
-        pages: DEFAULT_VERIFIED_PAGES.map(stripPageToken),
-        totalCount: DEFAULT_VERIFIED_PAGES.length,
+        pages: scopedFallback,
+        totalCount: scopedFallback.length,
       },
       { status: 200 }
     );

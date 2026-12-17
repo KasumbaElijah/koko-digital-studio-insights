@@ -50,6 +50,7 @@ interface ConnectedBonusAccount {
   username: string;
   handle: string;
   displayName: string;
+  clientId?: string;
   clientName?: string;
   pageId?: string;
   followerCount?: number;
@@ -73,6 +74,7 @@ export default function BonusTrackerPage() {
   const [scannedVideos, setScannedVideos] = useState<BonusVideoItem[]>([]);
   const [trackedVideos, setTrackedVideos] = useState<BonusVideoItem[]>([]);
   const [unpickedIds, setUnpickedIds] = useState<string[]>([]);
+  const [isAdminUser, setIsAdminUser] = useState<boolean>(false);
 
   const [isScanningAll, setIsScanningAll] = useState<boolean>(false);
   const [selectedAccountKey, setSelectedAccountKey] = useState<string>('ALL');
@@ -199,7 +201,7 @@ export default function BonusTrackerPage() {
     return t >= startMs && t <= endMs;
   };
 
-  // 1. Load persisted tracked videos & cached scanned videos on mount, then discover all connected accounts
+  // 1. Resolve logged-in role & scope first so Account Managers never see cached Admin accounts or videos
   useEffect(() => {
     if (typeof window === 'undefined') return;
 
@@ -215,36 +217,53 @@ export default function BonusTrackerPage() {
       }
     } catch (e) {}
 
-    try {
-      const savedTracked = localStorage.getItem(STORAGE_TRACKED_VIDEOS_KEY);
-      if (savedTracked) {
-        const parsed = JSON.parse(savedTracked);
-        if (Array.isArray(parsed)) {
-          const valid50k = parsed.filter((v: any) => (Number(v?.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD);
-          setTrackedVideos(valid50k);
-        }
-      }
-    } catch (e) {}
+    async function initBonusTracker() {
+      let roleIsAdmin = false;
+      let serverAllowedScope: string[] = [];
 
-    try {
-      const savedScanned = localStorage.getItem(STORAGE_SCANNED_VIDEOS_KEY);
-      if (savedScanned) {
-        const parsed = JSON.parse(savedScanned);
-        if (Array.isArray(parsed)) {
-          setScannedVideos(parsed);
-        }
-      }
-    } catch (e) {}
+      try {
+        const sessRes = await axios.get('/api/auth/session');
+        const user = sessRes.data?.user;
+        roleIsAdmin = user?.role === 'ADMIN';
+        serverAllowedScope = Array.isArray(sessRes.data?.allowedScope)
+          ? sessRes.data.allowedScope
+          : user?.assignedClientIds || [];
+      } catch {}
 
-    // Fetch backend-persisted 50K+ bonus videos from database/serverStore
-    axios
-      .get('/api/bonus-tracker/videos')
-      .then((res) => {
-        if (res.data?.success && Array.isArray(res.data?.videos) && res.data.videos.length > 0) {
+      setIsAdminUser(roleIsAdmin);
+
+      // Only Admins hydrate browser localStorage caches; Account Managers strictly use server-scoped data
+      if (roleIsAdmin) {
+        try {
+          const savedTracked = localStorage.getItem(STORAGE_TRACKED_VIDEOS_KEY);
+          if (savedTracked) {
+            const parsed = JSON.parse(savedTracked);
+            if (Array.isArray(parsed)) {
+              const valid50k = parsed.filter((v: any) => (Number(v?.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD);
+              setTrackedVideos(valid50k);
+            }
+          }
+        } catch (e) {}
+
+        try {
+          const savedScanned = localStorage.getItem(STORAGE_SCANNED_VIDEOS_KEY);
+          if (savedScanned) {
+            const parsed = JSON.parse(savedScanned);
+            if (Array.isArray(parsed)) {
+              setScannedVideos(parsed);
+            }
+          }
+        } catch (e) {}
+      }
+
+      // Fetch backend-persisted 50K+ bonus videos (strictly scoped by role on server)
+      try {
+        const res = await axios.get('/api/bonus-tracker/videos');
+        if (res.data?.success && Array.isArray(res.data?.videos)) {
           const validServer = res.data.videos.filter(
             (v: any) => (Number(v?.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD
           );
-          if (validServer.length > 0) {
+          if (roleIsAdmin && validServer.length > 0) {
             setTrackedVideos((prev) => {
               const map = new Map<string, BonusVideoItem>();
               validServer.forEach((sv: BonusVideoItem) => map.set(getVideoUniqueKey(sv), sv));
@@ -257,12 +276,23 @@ export default function BonusTrackerPage() {
               } catch {}
               return merged;
             });
+          } else if (!roleIsAdmin) {
+            setTrackedVideos(
+              validServer.sort(
+                (a: BonusVideoItem, b: BonusVideoItem) => (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0)
+              )
+            );
           }
         }
-      })
-      .catch(() => {});
+      } catch {}
 
-    discoverAndScanConnectedAccounts(initialUnpicked);
+      await discoverAndScanConnectedAccounts(initialUnpicked, {
+        isAdmin: roleIsAdmin,
+        allowedScope: serverAllowedScope,
+      });
+    }
+
+    initBonusTracker();
   }, []);
 
   const persistTrackedVideosToBackend = (videosToSave: BonusVideoItem[]) => {
@@ -271,10 +301,40 @@ export default function BonusTrackerPage() {
       .catch(() => {});
   };
 
-  // Discover all accounts connected across Settings, Dashboard, Managed Pages, and Server Store
-  const discoverAndScanConnectedAccounts = async (currentUnpickedIds: string[] = unpickedIds) => {
+  // Discover accounts strictly within the logged-in user's role scope
+  const discoverAndScanConnectedAccounts = async (
+    currentUnpickedIds: string[] = unpickedIds,
+    roleCtx?: { isAdmin: boolean; allowedScope: string[] }
+  ) => {
     setIsScanningAll(true);
     try {
+      let roleIsAdmin = roleCtx?.isAdmin ?? isAdminUser;
+      let resolvedScope = roleCtx?.allowedScope;
+
+      if (!roleCtx) {
+        try {
+          const sessRes = await axios.get('/api/auth/session');
+          const user = sessRes.data?.user;
+          roleIsAdmin = user?.role === 'ADMIN';
+          resolvedScope = Array.isArray(sessRes.data?.allowedScope)
+            ? sessRes.data.allowedScope
+            : user?.assignedClientIds || [];
+          setIsAdminUser(roleIsAdmin);
+        } catch {}
+      }
+
+      const assignedSet = new Set(
+        (resolvedScope || [])
+          .map((x) =>
+            String(x || '')
+              .toLowerCase()
+              .replace(/^@/, '')
+              .trim()
+          )
+          .filter(Boolean)
+      );
+      const unrestricted = roleIsAdmin || assignedSet.has('*');
+
       const accountMap = new Map<string, ConnectedBonusAccount>();
 
       const registerAccount = (
@@ -283,7 +343,8 @@ export default function BonusTrackerPage() {
         displayName?: string | null,
         clientName?: string | null,
         pageId?: string | null,
-        followerCount?: number | null
+        followerCount?: number | null,
+        clientId?: string | null
       ) => {
         const cleanUser =
           platform === 'instagram'
@@ -305,6 +366,7 @@ export default function BonusTrackerPage() {
               existing.displayName && !existing.displayName.startsWith('@')
                 ? existing.displayName
                 : displayName || existing.displayName || handle,
+            clientId: existing.clientId || clientId || undefined,
             clientName: existing.clientName || clientName || undefined,
             pageId: existing.pageId || pageId || undefined,
             followerCount: followerCount ?? existing.followerCount,
@@ -316,6 +378,7 @@ export default function BonusTrackerPage() {
             username: cleanUser,
             handle,
             displayName: displayName || handle,
+            clientId: clientId || undefined,
             clientName: clientName || undefined,
             pageId: pageId || undefined,
             followerCount: followerCount ?? undefined,
@@ -323,7 +386,7 @@ export default function BonusTrackerPage() {
         }
       };
 
-      // A. Load clients from API & localStorage to map client names and per-client active accounts
+      // A. Load role-scoped clients from API (Admins also merge browser custom clients)
       let allClients: ClientData[] = [];
       try {
         const cRes = await axios.get('/api/clients');
@@ -332,7 +395,7 @@ export default function BonusTrackerPage() {
         }
       } catch (e) {}
 
-      if (typeof window !== 'undefined') {
+      if (unrestricted && typeof window !== 'undefined') {
         try {
           const customStr = localStorage.getItem('koko_custom_clients');
           if (customStr) {
@@ -349,10 +412,22 @@ export default function BonusTrackerPage() {
       }
 
       const clientNameById = new Map<string, string>();
-      allClients.forEach((c) => clientNameById.set(c.id, c.name));
+      allClients.forEach((c) => {
+        clientNameById.set(c.id, c.name);
+        (c.socialAccounts || []).forEach((sa) => {
+          if (sa.platform === 'instagram') {
+            const resolved = resolveInstagramUsername(sa.platformAccountId, sa.pageId, sa.pageName);
+            if (resolved) {
+              registerAccount('instagram', resolved, sa.pageName || c.name || `@${resolved}`, c.name, sa.pageId, undefined, c.id);
+            }
+          } else if (sa.platform === 'tiktok' && sa.platformAccountId) {
+            registerAccount('tiktok', sa.platformAccountId, formatTikTokHandle(sa.platformAccountId), c.name, undefined, undefined, c.id);
+          }
+        });
+      });
 
-      // B. Load connected social accounts from localStorage
-      if (typeof window !== 'undefined') {
+      // B & C. Load browser localStorage accounts only for Admins (prevents Admin localStorage leaking to Account Managers)
+      if (unrestricted && typeof window !== 'undefined') {
         try {
           const storedAccountsStr = localStorage.getItem('koko_connected_social_accounts');
           if (storedAccountsStr) {
@@ -363,17 +438,16 @@ export default function BonusTrackerPage() {
                 if (sa.platform === 'instagram') {
                   const resolved = resolveInstagramUsername(sa.platformAccountId, sa.pageId, sa.pageName);
                   if (resolved) {
-                    registerAccount('instagram', resolved, sa.pageName || `@${resolved}`, cName, sa.pageId);
+                    registerAccount('instagram', resolved, sa.pageName || `@${resolved}`, cName, sa.pageId, undefined, sa.clientId);
                   }
                 } else if (sa.platform === 'tiktok' && sa.platformAccountId) {
-                  registerAccount('tiktok', sa.platformAccountId, formatTikTokHandle(sa.platformAccountId), cName);
+                  registerAccount('tiktok', sa.platformAccountId, formatTikTokHandle(sa.platformAccountId), cName, undefined, undefined, sa.clientId);
                 }
               });
             }
           }
         } catch (e) {}
 
-        // C. Check per-client localStorage keys & cached Meta pages
         allClients.forEach((client) => {
           try {
             const cid = client.id;
@@ -385,7 +459,7 @@ export default function BonusTrackerPage() {
             if (igUser || igPageId || igPageName) {
               const resolved = resolveInstagramUsername(igUser || undefined, igPageId, igPageName);
               if (resolved) {
-                registerAccount('instagram', resolved, igPageName || client.name, client.name, igPageId);
+                registerAccount('instagram', resolved, igPageName || client.name, client.name, igPageId, undefined, cid);
               }
             }
 
@@ -393,7 +467,7 @@ export default function BonusTrackerPage() {
               localStorage.getItem(`koko_active_tt_username_${cid}`) ||
               localStorage.getItem(`koko_active_tt_account_${cid}`);
             if (ttUser) {
-              registerAccount('tiktok', ttUser, formatTikTokHandle(ttUser), client.name);
+              registerAccount('tiktok', ttUser, formatTikTokHandle(ttUser), client.name, undefined, undefined, cid);
             }
 
             const pagesStr = localStorage.getItem(`koko_meta_available_pages_${cid}`);
@@ -411,7 +485,8 @@ export default function BonusTrackerPage() {
                       p.name,
                       client.name,
                       p.id,
-                      p.instagramBusinessAccount?.followersCount
+                      p.instagramBusinessAccount?.followersCount,
+                      cid
                     );
                   }
                 });
@@ -421,7 +496,7 @@ export default function BonusTrackerPage() {
         });
       }
 
-      // D. Fetch server-persisted social accounts across all clients
+      // D. Fetch server-persisted social accounts (already strictly role-scoped on server)
       try {
         const sRes = await axios.get('/api/social-accounts?clientId=all');
         if (Array.isArray(sRes.data)) {
@@ -430,35 +505,41 @@ export default function BonusTrackerPage() {
             if (sa.platform === 'instagram') {
               const resolved = resolveInstagramUsername(sa.platformAccountId, sa.pageId, sa.pageName);
               if (resolved) {
-                registerAccount('instagram', resolved, sa.pageName || `@${resolved}`, cName, sa.pageId);
+                registerAccount('instagram', resolved, sa.pageName || `@${resolved}`, cName, sa.pageId, undefined, sa.clientId);
               }
             } else if (sa.platform === 'tiktok' && sa.platformAccountId) {
-              registerAccount('tiktok', sa.platformAccountId, formatTikTokHandle(sa.platformAccountId), cName);
+              registerAccount('tiktok', sa.platformAccountId, formatTikTokHandle(sa.platformAccountId), cName, undefined, undefined, sa.clientId);
             }
           });
         }
       } catch (e) {}
 
-      // E. Include all verified agency managed pages connected to the site
+      // E. Verified managed pages & extra handles (Admins see all; Account Managers strictly see assigned only)
       DEFAULT_VERIFIED_PAGES.forEach((vp) => {
         const u = vp.instagramBusinessAccount?.username;
-        if (u) {
-          registerAccount('instagram', u, vp.name, vp.category, vp.id);
+        if (!u) return;
+        if (
+          unrestricted ||
+          assignedSet.has(vp.id.toLowerCase()) ||
+          assignedSet.has(vp.name.toLowerCase()) ||
+          assignedSet.has(u.toLowerCase())
+        ) {
+          registerAccount('instagram', u, vp.name, vp.category, vp.id, undefined, vp.id);
         }
       });
 
-      // Ensure primary connected TikTok account (@kash8342) is included if not already present
-      registerAccount('tiktok', 'kash8342', '@kash8342', 'Connected TikTok Channel');
+      if (unrestricted || assignedSet.has('kash8342')) {
+        registerAccount('tiktok', 'kash8342', '@kash8342', 'Connected TikTok Channel');
+      }
 
-      // F. Include any extra accounts added on the Bonus Tracker page
-      if (typeof window !== 'undefined') {
+      if (unrestricted && typeof window !== 'undefined') {
         try {
           const extraStr = localStorage.getItem(STORAGE_EXTRA_ACCOUNTS_KEY);
           if (extraStr) {
             const extraList: ConnectedBonusAccount[] = JSON.parse(extraStr);
             if (Array.isArray(extraList)) {
               extraList.forEach((ea) => {
-                registerAccount(ea.platform, ea.username, ea.displayName, ea.clientName, ea.pageId);
+                registerAccount(ea.platform, ea.username, ea.displayName, ea.clientName, ea.pageId, undefined, ea.clientId);
               });
             }
           }
@@ -467,40 +548,27 @@ export default function BonusTrackerPage() {
 
       let accountsList = Array.from(accountMap.values());
 
-      // Filter connected accounts if logged in as an Account Manager with restricted assignments
-      try {
-        const sessRes = await axios.get('/api/auth/session');
-        const user = sessRes.data?.user;
-        if (
-          user &&
-          user.role === 'ACCOUNT_MANAGER' &&
-          Array.isArray(user.assignedClientIds) &&
-          !user.assignedClientIds.includes('*') &&
-          user.assignedClientIds.length > 0
-        ) {
-          const assignedSet = new Set(
-            user.assignedClientIds.map((x: string) =>
-              String(x || '')
-                .toLowerCase()
-                .replace(/^@/, '')
-                .trim()
-            )
-          );
-          const scoped = accountsList.filter((acc) => {
-            const u = acc.username.toLowerCase().replace(/^@/, '');
-            const pid = (acc.pageId || '').toLowerCase();
-            const dname = (acc.displayName || '').toLowerCase();
+      // Strict final safety filter for Account Managers (even when 0 accounts are assigned -> [])
+      if (!unrestricted) {
+        if (assignedSet.size === 0) {
+          accountsList = [];
+        } else {
+          accountsList = accountsList.filter((acc) => {
+            const u = acc.username.toLowerCase().replace(/^@/, '').trim();
+            const pid = (acc.pageId || '').toLowerCase().trim();
+            const dname = (acc.displayName || '').toLowerCase().trim();
+            const cname = (acc.clientName || '').toLowerCase().trim();
+            const cid = (acc.clientId || '').toLowerCase().trim();
             return (
               assignedSet.has(u) ||
-              (pid && assignedSet.has(pid)) ||
-              (dname && assignedSet.has(dname))
+              (Boolean(pid) && assignedSet.has(pid)) ||
+              (Boolean(dname) && assignedSet.has(dname)) ||
+              (Boolean(cname) && assignedSet.has(cname)) ||
+              (Boolean(cid) && assignedSet.has(cid))
             );
           });
-          if (scoped.length > 0) {
-            accountsList = scoped;
-          }
         }
-      } catch {}
+      }
 
       setConnectedAccounts(accountsList);
 
@@ -606,8 +674,8 @@ export default function BonusTrackerPage() {
         })
       );
 
-      // Also check any manually linked posts in client reports that belong to connected accounts
-      if (typeof window !== 'undefined') {
+      // Also check any manually linked posts in client reports (Admins only to prevent cross-account localStorage leaks)
+      if (unrestricted && typeof window !== 'undefined') {
         allClients.forEach((client) => {
           try {
             const postsStr = localStorage.getItem(`koko_posts_${client.id}`);
@@ -635,39 +703,45 @@ export default function BonusTrackerPage() {
         (a, b) => (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0)
       );
 
-      if (mergedScanned.length > 0) {
+      if (mergedScanned.length > 0 || !unrestricted) {
         setScannedVideos(mergedScanned);
-        try {
-          localStorage.setItem(STORAGE_SCANNED_VIDEOS_KEY, JSON.stringify(mergedScanned));
-        } catch (e) {}
+        if (unrestricted) {
+          try {
+            localStorage.setItem(STORAGE_SCANNED_VIDEOS_KEY, JSON.stringify(mergedScanned));
+          } catch (e) {}
+        }
 
         // Auto-sync 50K+ qualifying videos into Tracked Bonus Videos (unless explicitly unpicked by user)
         const qualifying50k = mergedScanned.filter(
           (v) => (Number(v.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD
         );
 
-        setTrackedVideos((prevTracked) => {
-          const trackedMap = new Map<string, BonusVideoItem>();
-          prevTracked.forEach((tv) => {
-            if ((Number(tv.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD) {
-              trackedMap.set(getVideoUniqueKey(tv), tv);
+        if (qualifying50k.length > 0) {
+          setTrackedVideos((prevTracked) => {
+            const trackedMap = new Map<string, BonusVideoItem>();
+            prevTracked.forEach((tv) => {
+              if ((Number(tv.viewsCount) || 0) >= BONUS_VIEW_THRESHOLD) {
+                trackedMap.set(getVideoUniqueKey(tv), tv);
+              }
+            });
+            qualifying50k.forEach((qv) => {
+              const k = getVideoUniqueKey(qv);
+              if (!currentUnpickedIds.includes(k)) {
+                trackedMap.set(k, qv);
+              }
+            });
+            const updatedTracked = Array.from(trackedMap.values()).sort(
+              (a, b) => (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0)
+            );
+            if (unrestricted) {
+              try {
+                localStorage.setItem(STORAGE_TRACKED_VIDEOS_KEY, JSON.stringify(updatedTracked));
+              } catch (e) {}
             }
+            persistTrackedVideosToBackend(updatedTracked);
+            return updatedTracked;
           });
-          qualifying50k.forEach((qv) => {
-            const k = getVideoUniqueKey(qv);
-            if (!currentUnpickedIds.includes(k)) {
-              trackedMap.set(k, qv);
-            }
-          });
-          const updatedTracked = Array.from(trackedMap.values()).sort(
-            (a, b) => (Number(b.viewsCount) || 0) - (Number(a.viewsCount) || 0)
-          );
-          try {
-            localStorage.setItem(STORAGE_TRACKED_VIDEOS_KEY, JSON.stringify(updatedTracked));
-          } catch (e) {}
-          persistTrackedVideosToBackend(updatedTracked);
-          return updatedTracked;
-        });
+        }
       }
     } finally {
       setIsScanningAll(false);
@@ -1225,14 +1299,16 @@ export default function BonusTrackerPage() {
               Add 50K+ Video Link
             </button>
 
-            <button
-              type="button"
-              onClick={() => setShowAddAccountModal(true)}
-              className="flex items-center gap-1.5 px-3.5 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-neutral-200 border border-neutral-700 text-xs font-semibold rounded-xl transition-all cursor-pointer"
-            >
-              <Users className="w-3.5 h-3.5" />
-              + Scan Handle
-            </button>
+            {isAdminUser && (
+              <button
+                type="button"
+                onClick={() => setShowAddAccountModal(true)}
+                className="flex items-center gap-1.5 px-3.5 py-2.5 bg-neutral-900 hover:bg-neutral-800 text-neutral-200 border border-neutral-700 text-xs font-semibold rounded-xl transition-all cursor-pointer"
+              >
+                <Users className="w-3.5 h-3.5" />
+                + Scan Handle
+              </button>
+            )}
           </div>
         </div>
 

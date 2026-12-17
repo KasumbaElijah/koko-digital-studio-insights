@@ -5,6 +5,7 @@ import {
   authenticateTeamUser,
   createSessionToken,
   verifySessionToken,
+  getUserAllowedScopeSetAsync,
 } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
@@ -15,9 +16,14 @@ export async function GET() {
     const token = cookieStore.get(TEAM_SESSION_COOKIE)?.value;
     const user = await verifySessionToken(token);
     if (!user) {
-      return NextResponse.json({ authenticated: false, user: null });
+      return NextResponse.json({ authenticated: false, user: null, allowedScope: [] });
     }
-    return NextResponse.json({ authenticated: true, user });
+    const allowed = await getUserAllowedScopeSetAsync(user);
+    return NextResponse.json({
+      authenticated: true,
+      user,
+      allowedScope: allowed === '*' ? ['*'] : Array.from(allowed),
+    });
   } catch {
     return NextResponse.json({ authenticated: false, user: null });
   }
@@ -48,10 +54,12 @@ export async function POST(request: Request) {
     }
 
     const sessionToken = createSessionToken(user);
+    const allowed = await getUserAllowedScopeSetAsync(user);
     const res = NextResponse.json({
       success: true,
       authenticated: true,
       user,
+      allowedScope: allowed === '*' ? ['*'] : Array.from(allowed),
     });
 
     // 30-day signed HttpOnly cookie so team members stay logged in across refreshes and restarts

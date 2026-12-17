@@ -78,20 +78,45 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
     loadTeamMembers();
   }, []);
 
-  // Build unified list of assignable client accounts & managed pages
+  // Build unified list of assignable client accounts & managed pages (Client Workspaces first)
   const assignableChannels = useMemo(() => {
     const map = new Map<string, { key: string; label: string; subLabel: string; aliases: string[] }>();
+
+    clients.forEach((c) => {
+      const socialHandles: string[] = [];
+      const extraAliases: string[] = [c.id, c.name];
+      (c.socialAccounts || []).forEach((sa) => {
+        if (sa.platformAccountId) {
+          socialHandles.push(sa.platformAccountId);
+          extraAliases.push(sa.platformAccountId);
+        }
+        if (sa.pageId) extraAliases.push(sa.pageId);
+        if (sa.pageName) extraAliases.push(sa.pageName);
+      });
+      const uniqueAliases = Array.from(new Set(extraAliases.filter(Boolean)));
+      map.set(c.id, {
+        key: c.id,
+        label: c.name,
+        subLabel:
+          socialHandles.length > 0
+            ? `Client Workspace • ${socialHandles.join(' • ')}`
+            : 'Client Workspace',
+        aliases: uniqueAliases,
+      });
+    });
 
     DEFAULT_VERIFIED_PAGES.forEach((vp) => {
       const handle = vp.instagramBusinessAccount?.username
         ? `@${vp.instagramBusinessAccount.username}`
         : '';
-      map.set(vp.id, {
-        key: vp.id,
-        label: vp.name,
-        subLabel: handle || 'Managed Page',
-        aliases: [vp.id, handle].filter(Boolean),
-      });
+      if (!map.has(vp.id)) {
+        map.set(vp.id, {
+          key: vp.id,
+          label: vp.name,
+          subLabel: handle ? `Managed Page • ${handle}` : 'Managed Page',
+          aliases: Array.from(new Set([vp.id, vp.name, handle].filter(Boolean))),
+        });
+      }
     });
 
     availablePages.forEach((ap) => {
@@ -102,19 +127,8 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
         map.set(ap.id, {
           key: ap.id,
           label: ap.name,
-          subLabel: handle || 'Connected Page',
-          aliases: [ap.id, handle].filter(Boolean),
-        });
-      }
-    });
-
-    clients.forEach((c) => {
-      if (!map.has(c.id)) {
-        map.set(c.id, {
-          key: c.id,
-          label: c.name,
-          subLabel: 'Client Workspace',
-          aliases: [c.id, c.name],
+          subLabel: handle ? `Connected Page • ${handle}` : 'Connected Page',
+          aliases: Array.from(new Set([ap.id, ap.name, handle].filter(Boolean))),
         });
       }
     });
@@ -230,9 +244,15 @@ export const TeamManagementSection: React.FC<TeamManagementSectionProps> = ({
 
   const formatAssignedSummary = (assigned: string[]) => {
     if (assigned.includes('*')) return 'All Client Accounts & Pages (Full Admin Access)';
-    const matchedLabels = assignableChannels
-      .filter((ch) => ch.aliases.some((a) => assigned.includes(a)))
-      .map((ch) => ch.label);
+    const norm = (v: string) => String(v || '').toLowerCase().replace(/^@/, '').trim();
+    const assignedNorm = new Set(assigned.map(norm).filter(Boolean));
+    const matchedLabels = Array.from(
+      new Set(
+        assignableChannels
+          .filter((ch) => ch.aliases.some((a) => assignedNorm.has(norm(a))))
+          .map((ch) => ch.label)
+      )
+    );
     if (matchedLabels.length > 0) {
       return matchedLabels.join(', ');
     }

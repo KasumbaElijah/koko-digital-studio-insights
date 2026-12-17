@@ -37,6 +37,9 @@ export const HeaderNav: React.FC = () => {
     try {
       await axios.delete('/api/auth/session');
     } catch {}
+    try {
+      localStorage.removeItem('koko_selected_client_id');
+    } catch {}
     setUser(null);
     router.push('/login');
     router.refresh();
@@ -50,7 +53,7 @@ export const HeaderNav: React.FC = () => {
     );
   }
 
-  const isAdmin = !user || user.role === 'ADMIN';
+  const isAdmin = user?.role === 'ADMIN';
 
   return (
     <div className="flex items-center flex-wrap gap-2">
@@ -109,7 +112,7 @@ export const HeaderNav: React.FC = () => {
             title={
               user.role === 'ADMIN'
                 ? 'Management (Admin): Full system access'
-                : `Account Manager: ${user.assignedClientIds.length} assigned channels`
+                : 'Account Manager: Restricted to assigned accounts only'
             }
           >
             {user.role === 'ADMIN' ? (

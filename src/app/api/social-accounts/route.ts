@@ -7,7 +7,12 @@ import {
   deleteServerSocialAccount,
   setServerActiveClientId,
 } from '@/lib/serverStore';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import {
+  getAuthenticatedUser,
+  getUserAllowedScopeSetAsync,
+  matchesAllowedScope,
+} from '@/lib/teamAuth';
+import { DEFAULT_VERIFIED_PAGES } from '@/lib/managedPages';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,11 +27,29 @@ function stripAccountTokens(account: any) {
   };
 }
 
+function filterAccountsByScope(accounts: any[], allowed: Set<string> | '*'): any[] {
+  if (allowed === '*') return accounts.map(stripAccountTokens);
+  if (allowed.size === 0) return [];
+  return accounts
+    .filter((acc) =>
+      matchesAllowedScope(allowed, [
+        acc.clientId,
+        acc.client?.name,
+        acc.platformAccountId,
+        acc.pageId,
+        acc.pageName,
+      ])
+    )
+    .map(stripAccountTokens);
+}
+
 export async function GET(request: Request) {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
+
+  const allowed = await getUserAllowedScopeSetAsync(user);
 
   let clientId: string | null = null;
   try {
@@ -36,9 +59,19 @@ export async function GET(request: Request) {
     console.warn('URL parse warning on static export:', e);
   }
 
-  if (!clientId) {
-    return NextResponse.json(getServerSocialAccounts('all').map(stripAccountTokens));
+  if (clientId && clientId !== 'all' && allowed !== '*' && !matchesAllowedScope(allowed, [clientId])) {
+    return NextResponse.json([]);
   }
+
+  if (!clientId) {
+    return NextResponse.json(filterAccountsByScope(getServerSocialAccounts('all'), allowed));
+  }
+
+  // If requesting an assigned virtual managed-page clientId directly, return its linked Instagram account
+  const matchedVerifiedPage =
+    clientId !== 'all'
+      ? DEFAULT_VERIFIED_PAGES.find((vp) => vp.id === clientId)
+      : undefined;
 
   try {
     const whereClause = clientId === 'all' ? {} : { clientId };
@@ -70,14 +103,50 @@ export async function GET(request: Request) {
           merged.push(sa);
         }
       });
-      return NextResponse.json(merged.map(stripAccountTokens));
+      return NextResponse.json(filterAccountsByScope(merged, allowed));
     }
 
     const fallbackAccounts = getServerSocialAccounts(clientId);
-    return NextResponse.json(fallbackAccounts.map(stripAccountTokens));
+    if (fallbackAccounts.length > 0) {
+      return NextResponse.json(filterAccountsByScope(fallbackAccounts, allowed));
+    }
+
+    if (matchedVerifiedPage?.instagramBusinessAccount?.username) {
+      const vpAcc = [
+        {
+          id: `sa_${matchedVerifiedPage.id}_instagram`,
+          clientId: matchedVerifiedPage.id,
+          platform: 'instagram',
+          platformAccountId: `@${matchedVerifiedPage.instagramBusinessAccount.username}`,
+          accessToken: '',
+          pageId: matchedVerifiedPage.id,
+          pageName: matchedVerifiedPage.name,
+        },
+      ];
+      return NextResponse.json(filterAccountsByScope(vpAcc, allowed));
+    }
+
+    return NextResponse.json([]);
   } catch (error) {
     const fallbackAccounts = getServerSocialAccounts(clientId);
-    return NextResponse.json(fallbackAccounts.map(stripAccountTokens));
+    if (fallbackAccounts.length > 0) {
+      return NextResponse.json(filterAccountsByScope(fallbackAccounts, allowed));
+    }
+    if (matchedVerifiedPage?.instagramBusinessAccount?.username) {
+      const vpAcc = [
+        {
+          id: `sa_${matchedVerifiedPage.id}_instagram`,
+          clientId: matchedVerifiedPage.id,
+          platform: 'instagram',
+          platformAccountId: `@${matchedVerifiedPage.instagramBusinessAccount.username}`,
+          accessToken: '',
+          pageId: matchedVerifiedPage.id,
+          pageName: matchedVerifiedPage.name,
+        },
+      ];
+      return NextResponse.json(filterAccountsByScope(vpAcc, allowed));
+    }
+    return NextResponse.json([]);
   }
 }
 

@@ -6,7 +6,7 @@ import {
   getServerReportById,
   saveServerReport,
 } from '@/lib/serverStore';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import { getAuthenticatedUser, canUserAccessClientAsync } from '@/lib/teamAuth';
 import { ReportReviewStatus } from '@/lib/types';
 
 export const dynamic = 'force-dynamic';
@@ -85,6 +85,18 @@ export async function POST(
     }
 
     const clientId = inferredClientId || existingReport.clientId || 'client-elijah-primary';
+    if (!isAdmin) {
+      const allowed = await canUserAccessClientAsync(user, clientId, [existingReport?.client?.name]);
+      if (!allowed) {
+        return NextResponse.json(
+          {
+            success: false,
+            error: 'You can only submit or review reports for client accounts assigned to you.',
+          },
+          { status: 403 }
+        );
+      }
+    }
     const currentStatus: ReportReviewStatus =
       (existingReport.reviewStatus as ReportReviewStatus) || 'DRAFT';
 

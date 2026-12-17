@@ -11,8 +11,18 @@ import {
   saveServerReport,
   setServerActiveClientId,
 } from '@/lib/serverStore';
+import {
+  getAuthenticatedUser,
+  getUserAllowedScopeSetAsync,
+  matchesAllowedScope,
+} from '@/lib/teamAuth';
 
 export async function POST(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
+  }
+
   try {
     let clientId = '';
     const defaultEnd = new Date();
@@ -52,6 +62,36 @@ export async function POST(request: Request) {
 
     if (!clientId) {
       return NextResponse.json({ error: 'Client ID is required' }, { status: 400 });
+    }
+
+    // Enforce Account Manager scoping on clientId and any explicitly requested social handle/page
+    if (user.role !== 'ADMIN') {
+      const allowed = await getUserAllowedScopeSetAsync(user);
+      const clientAllowed = matchesAllowedScope(allowed, [clientId]);
+      if (!clientAllowed) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this client account.' },
+          { status: 403 }
+        );
+      }
+      if (
+        (bodyPlatformAccountId || pageId || pageName) &&
+        !matchesAllowedScope(allowed, [bodyPlatformAccountId, pageId, pageName])
+      ) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this Instagram account or page.' },
+          { status: 403 }
+        );
+      }
+      if (
+        bodyTiktokPlatformAccountId &&
+        !matchesAllowedScope(allowed, [bodyTiktokPlatformAccountId])
+      ) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this TikTok account.' },
+          { status: 403 }
+        );
+      }
     }
 
     const startDate = new Date(startDateStr);

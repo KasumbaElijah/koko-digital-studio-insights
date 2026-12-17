@@ -68,6 +68,10 @@ export default function PerformanceTrackerPage() {
     role: 'ADMIN' | 'ACCOUNT_MANAGER';
     assignedClientIds: string[];
   } | null>(null);
+  const [allowedScope, setAllowedScope] = useState<string[]>([]);
+  const [authLoaded, setAuthLoaded] = useState<boolean>(false);
+
+  const isAdmin = sessionUser?.role === 'ADMIN';
 
   useEffect(() => {
     axios
@@ -75,9 +79,17 @@ export default function PerformanceTrackerPage() {
       .then((res) => {
         if (res.data?.authenticated && res.data?.user) {
           setSessionUser(res.data.user);
+          if (Array.isArray(res.data?.allowedScope)) {
+            setAllowedScope(res.data.allowedScope);
+          } else {
+            setAllowedScope(res.data.user.assignedClientIds || []);
+          }
         }
       })
-      .catch(() => {});
+      .catch(() => {})
+      .finally(() => {
+        setAuthLoaded(true);
+      });
   }, []);
 
   // 5. Google Sheets Export State & Modal
@@ -185,23 +197,25 @@ export default function PerformanceTrackerPage() {
     return list;
   };
 
-  // Initial load: Fetch accounts and perform auto-calculation
+  // Initial load: Fetch role-scoped accounts and perform auto-calculation once auth resolves
   useEffect(() => {
+    if (!authLoaded) return;
     fetchAccountsAndCalculate();
-  }, []);
+  }, [authLoaded, isAdmin]);
 
   const fetchAccountsAndCalculate = async () => {
     setIsCalculating(true);
     try {
-      const browserConnected = gatherBrowserConnectedAccounts();
+      // Only Admins pass browser localStorage accounts; Account Managers strictly use server-assigned accounts
+      const browserConnected = isAdmin ? gatherBrowserConnectedAccounts() : [];
 
-      // 1. Fetch current accounts
+      // 1. Fetch current role-scoped accounts
       const accRes = await axios.get('/api/tracker/accounts');
       if (accRes.data?.success && Array.isArray(accRes.data?.accounts)) {
         setAccounts(accRes.data.accounts);
       }
 
-      // 2. Trigger live calculation across real connected accounts
+      // 2. Trigger live calculation across role-scoped connected accounts
       const calcRes = await axios.post('/api/tracker/calculate', {
         startDate,
         endDate,
@@ -224,7 +238,7 @@ export default function PerformanceTrackerPage() {
     setIsCalculating(true);
     setExportResponse(null);
     try {
-      const browserConnected = gatherBrowserConnectedAccounts();
+      const browserConnected = isAdmin ? gatherBrowserConnectedAccounts() : [];
       const calcRes = await axios.post('/api/tracker/calculate', {
         startDate,
         endDate,
@@ -314,29 +328,36 @@ export default function PerformanceTrackerPage() {
     return Array.from(set);
   }, [accounts]);
 
-  // Filtered Results by Role Assignments, Pod, and Search term
+  // Filtered Results by Role Assignments, Pod, and Search term (fail-closed for Account Managers)
   const filteredResults = useMemo(() => {
-    const isRestrictedAm =
-      sessionUser &&
-      sessionUser.role === 'ACCOUNT_MANAGER' &&
-      !sessionUser.assignedClientIds.includes('*');
+    if (!authLoaded) return [];
+
     const assignedSet = new Set(
-      (sessionUser?.assignedClientIds || []).map((x) =>
-        String(x || '')
-          .toLowerCase()
-          .replace(/^@/, '')
-          .trim()
-      )
+      [...(allowedScope || []), ...(sessionUser?.assignedClientIds || [])]
+        .map((x) =>
+          String(x || '')
+            .toLowerCase()
+            .replace(/^@/, '')
+            .trim()
+        )
+        .filter(Boolean)
     );
+    const isRestrictedAm = !isAdmin && !assignedSet.has('*');
+
+    if (isRestrictedAm && assignedSet.size === 0) {
+      return [];
+    }
 
     return results.filter((r) => {
-      if (isRestrictedAm && assignedSet.size > 0) {
+      if (isRestrictedAm) {
+        const id = String(r.id || '').toLowerCase().trim();
         const ig = String(r.instagramHandle || '').toLowerCase().replace(/^@/, '').trim();
         const tt = String(r.tiktokHandle || '').toLowerCase().replace(/^@/, '').trim();
         const nm = String(r.name || '').toLowerCase().trim();
         const matchesAssigned =
-          (ig && assignedSet.has(ig)) ||
-          (tt && assignedSet.has(tt)) ||
+          assignedSet.has(id) ||
+          (Boolean(ig) && assignedSet.has(ig)) ||
+          (Boolean(tt) && assignedSet.has(tt)) ||
           assignedSet.has(nm);
         if (!matchesAssigned) return false;
       }
@@ -348,7 +369,7 @@ export default function PerformanceTrackerPage() {
         r.pod.toLowerCase().includes(searchTerm.toLowerCase());
       return matchPod && matchSearch;
     });
-  }, [results, selectedPod, searchTerm, sessionUser]);
+  }, [results, selectedPod, searchTerm, sessionUser, allowedScope, authLoaded, isAdmin]);
 
   // Aggregate Performance Metrics
   const summaryKPIs = useMemo(() => {
@@ -422,7 +443,7 @@ export default function PerformanceTrackerPage() {
               <h1 className="text-xl font-black text-gray-950 tracking-tight flex items-center gap-2">
                 Performance Tracker
                 <span className="text-[11px] font-bold uppercase tracking-wider px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 border border-emerald-200">
-                  Admin Tool
+                  {isAdmin ? 'Admin Tool' : 'Assigned Accounts Only'}
                 </span>
               </h1>
               <p className="text-xs text-gray-500 font-medium">
@@ -433,13 +454,15 @@ export default function PerformanceTrackerPage() {
         </div>
 
         <div className="flex items-center flex-wrap gap-2.5">
-          <button
-            onClick={() => setShowAddAccountModal(true)}
-            className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-200 transition-colors"
-          >
-            <Plus className="w-4 h-4 text-gray-600" />
-            Add Account
-          </button>
+          {isAdmin && (
+            <button
+              onClick={() => setShowAddAccountModal(true)}
+              className="flex items-center gap-1.5 px-3.5 py-2 text-xs font-bold rounded-xl bg-gray-100 hover:bg-gray-200 text-gray-800 border border-gray-200 transition-colors"
+            >
+              <Plus className="w-4 h-4 text-gray-600" />
+              Add Account
+            </button>
+          )}
 
           <button
             onClick={() => setShowExportModal(true)}
@@ -675,13 +698,19 @@ export default function PerformanceTrackerPage() {
                     ) : (
                       <div className="space-y-2">
                         <AlertTriangle className="w-8 h-8 text-amber-400 mx-auto" />
-                        <p className="font-semibold text-gray-600">No accounts match the selected Pod or search filter.</p>
-                        <button
-                          onClick={() => { setSelectedPod('All'); setSearchTerm(''); }}
-                          className="text-xs font-bold text-black underline"
-                        >
-                          Clear filters
-                        </button>
+                        <p className="font-semibold text-gray-600">
+                          {!isAdmin && results.length === 0
+                            ? 'No accounts are assigned to your Account Manager profile yet.'
+                            : 'No accounts match the selected Pod or search filter.'}
+                        </p>
+                        {(selectedPod !== 'All' || searchTerm.trim()) && (
+                          <button
+                            onClick={() => { setSelectedPod('All'); setSearchTerm(''); }}
+                            className="text-xs font-bold text-black underline"
+                          >
+                            Clear filters
+                          </button>
+                        )}
                       </div>
                     )}
                   </td>
@@ -803,13 +832,15 @@ export default function PerformanceTrackerPage() {
 
                       {/* 6. Actions */}
                       <td className="py-4 px-4 text-right">
-                        <button
-                          onClick={() => handleDeleteAccount(item.id, item.name)}
-                          title="Remove from performance tracker"
-                          className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-rose-600 p-1 rounded transition-opacity"
-                        >
-                          <Trash2 className="w-4 h-4" />
-                        </button>
+                        {isAdmin && (
+                          <button
+                            onClick={() => handleDeleteAccount(item.id, item.name)}
+                            title="Remove from performance tracker"
+                            className="opacity-0 group-hover:opacity-100 text-gray-400 hover:text-rose-600 p-1 rounded transition-opacity"
+                          >
+                            <Trash2 className="w-4 h-4" />
+                          </button>
+                        )}
                       </td>
                     </tr>
                   );

@@ -1,7 +1,13 @@
 import { NextResponse } from 'next/server';
 import { prisma, serializeData } from '@/lib/prisma';
 import { getServerClients, saveServerClient, deleteServerClient } from '@/lib/serverStore';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import {
+  getAuthenticatedUser,
+  getUserAllowedScopeSetAsync,
+  matchesAllowedScope,
+  normalizeScopeToken,
+} from '@/lib/teamAuth';
+import { DEFAULT_VERIFIED_PAGES } from '@/lib/managedPages';
 
 export const dynamic = 'force-dynamic';
 
@@ -22,11 +28,106 @@ function sanitizeClientResponse(client: any) {
   };
 }
 
+function scopeClientsForUser(
+  rawClients: any[],
+  allowed: Set<string> | '*'
+): any[] {
+  if (allowed === '*') {
+    return rawClients.map(sanitizeClientResponse);
+  }
+  if (allowed.size === 0) {
+    return [];
+  }
+
+  const scopedClients: any[] = [];
+  for (const c of rawClients) {
+    const clientDirectlyAllowed = matchesAllowedScope(allowed, [c.id, c.name]);
+    const matchingSAs = Array.isArray(c.socialAccounts)
+      ? c.socialAccounts.filter((sa: any) =>
+          matchesAllowedScope(allowed, [
+            sa.platformAccountId,
+            sa.pageId,
+            sa.pageName,
+          ])
+        )
+      : [];
+
+    if (clientDirectlyAllowed) {
+      scopedClients.push(sanitizeClientResponse(c));
+    } else if (matchingSAs.length > 0) {
+      // Only expose the assigned social account(s) inside a shared container client
+      scopedClients.push(
+        sanitizeClientResponse({
+          ...c,
+          socialAccounts: matchingSAs,
+        })
+      );
+    }
+  }
+
+  // If an Account Manager is assigned verified managed pages that do not yet have a dedicated Client row,
+  // expose ONLY those explicitly assigned pages as selectable workspaces.
+  for (const vp of DEFAULT_VERIFIED_PAGES) {
+    const igUser = vp.instagramBusinessAccount?.username;
+    const isAssignedPage = matchesAllowedScope(allowed, [
+      vp.id,
+      vp.name,
+      vp.instagramBusinessAccount?.id,
+      igUser,
+    ]);
+    if (!isAssignedPage) continue;
+
+    const alreadyCovered = scopedClients.some((sc) => {
+      const scName = normalizeScopeToken(sc.name);
+      const scId = normalizeScopeToken(sc.id);
+      if (scId === normalizeScopeToken(vp.id) || scName === normalizeScopeToken(vp.name)) {
+        return true;
+      }
+      return Array.isArray(sc.socialAccounts) && sc.socialAccounts.some((sa: any) => {
+        const handle = normalizeScopeToken(sa.platformAccountId);
+        const pid = normalizeScopeToken(sa.pageId);
+        return (
+          (igUser && handle === normalizeScopeToken(igUser)) ||
+          pid === normalizeScopeToken(vp.id)
+        );
+      });
+    });
+
+    if (!alreadyCovered) {
+      scopedClients.push(
+        sanitizeClientResponse({
+          id: vp.id,
+          name: vp.name,
+          logoUrl: '/logos/default.svg',
+          createdAt: new Date().toISOString(),
+          socialAccounts: igUser
+            ? [
+                {
+                  id: `sa_${vp.id}_instagram`,
+                  clientId: vp.id,
+                  platform: 'instagram',
+                  platformAccountId: `@${igUser}`,
+                  accessToken: '',
+                  pageId: vp.id,
+                  pageName: vp.name,
+                },
+              ]
+            : [],
+        })
+      );
+    }
+  }
+
+  return scopedClients;
+}
+
 export async function GET() {
   const user = await getAuthenticatedUser();
   if (!user) {
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
+
+  const allowed = await getUserAllowedScopeSetAsync(user);
 
   try {
     const clients = await prisma.client.findMany({
@@ -50,18 +151,20 @@ export async function GET() {
             platformAccountId: sa.platformAccountId,
             accessToken: sa.accessToken,
             refreshToken: sa.refreshToken || undefined,
+            pageId: sa.pageId || undefined,
+            pageName: sa.pageName || undefined,
             tokenExpiresAt: sa.tokenExpiresAt?.toISOString(),
           })),
         });
       });
-      return NextResponse.json(serializeData(clients).map(sanitizeClientResponse));
+      return NextResponse.json(scopeClientsForUser(serializeData(clients), allowed));
     }
 
     const fallbackClients = getServerClients();
-    return NextResponse.json(fallbackClients.map(sanitizeClientResponse));
+    return NextResponse.json(scopeClientsForUser(fallbackClients, allowed));
   } catch (error) {
     const fallbackClients = getServerClients();
-    return NextResponse.json(fallbackClients.map(sanitizeClientResponse));
+    return NextResponse.json(scopeClientsForUser(fallbackClients, allowed));
   }
 }
 

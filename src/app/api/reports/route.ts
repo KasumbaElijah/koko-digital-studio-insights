@@ -6,7 +6,7 @@ import {
   getAllServerReports,
   saveServerReport,
 } from '@/lib/serverStore';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import { getAuthenticatedUser, canUserAccessClientAsync } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -56,6 +56,16 @@ export async function GET(request: Request) {
     }
 
     if (clientId) {
+      if (user.role !== 'ADMIN') {
+        const hasAccess = await canUserAccessClientAsync(user, clientId);
+        if (!hasAccess) {
+          return NextResponse.json(
+            { error: 'You are not assigned to this client account.' },
+            { status: 403 }
+          );
+        }
+      }
+
       // 1. Check PostgreSQL database first
       try {
         const reports = await prisma.monthlyReport.findMany({

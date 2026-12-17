@@ -6,7 +6,7 @@ import {
   getServerReportById,
   saveServerReport,
 } from '@/lib/serverStore';
-import { getAuthenticatedUser } from '@/lib/teamAuth';
+import { getAuthenticatedUser, canUserAccessClientAsync } from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -19,6 +19,10 @@ export async function GET(
     return NextResponse.json({ error: 'Authentication required' }, { status: 401 });
   }
   try {
+    const inferredClientId = params.id.startsWith('report-')
+      ? params.id.slice('report-'.length)
+      : '';
+
     try {
       const report = await prisma.monthlyReport.findUnique({
         where: { id: params.id },
@@ -29,6 +33,15 @@ export async function GET(
       });
 
       if (report) {
+        if (user.role !== 'ADMIN') {
+          const allowed = await canUserAccessClientAsync(user, report.clientId, [report.client?.name]);
+          if (!allowed) {
+            return NextResponse.json(
+              { error: 'You are not assigned to this client account.' },
+              { status: 403 }
+            );
+          }
+        }
         return NextResponse.json(serializeData(report));
       }
     } catch (dbErr) {
@@ -37,13 +50,29 @@ export async function GET(
 
     const serverRep = getServerReportById(params.id);
     if (serverRep) {
+      if (user.role !== 'ADMIN') {
+        const allowed = await canUserAccessClientAsync(user, serverRep.clientId);
+        if (!allowed) {
+          return NextResponse.json(
+            { error: 'You are not assigned to this client account.' },
+            { status: 403 }
+          );
+        }
+      }
       return NextResponse.json(serverRep);
     }
 
-    const fallbackClientId = params.id.startsWith('report-')
-      ? params.id.slice('report-'.length)
-      : '';
-    return NextResponse.json(createEmptyReport(fallbackClientId));
+    if (user.role !== 'ADMIN' && inferredClientId) {
+      const allowed = await canUserAccessClientAsync(user, inferredClientId);
+      if (!allowed) {
+        return NextResponse.json(
+          { error: 'You are not assigned to this client account.' },
+          { status: 403 }
+        );
+      }
+    }
+
+    return NextResponse.json(createEmptyReport(inferredClientId));
   } catch (error) {
     console.error('Error fetching report:', error);
     return NextResponse.json(createEmptyReport(''));
@@ -82,6 +111,17 @@ export async function PUT(
       getServerReportById(params.id) ||
       (inferredClientId ? getServerReport(inferredClientId) : null) ||
       createEmptyReport(inferredClientId);
+
+    const targetClientId = inferredClientId || existingServerReport.clientId;
+    if (!isAdmin) {
+      const allowed = await canUserAccessClientAsync(user, targetClientId);
+      if (!allowed) {
+        return NextResponse.json(
+          { error: 'You can only edit reports for client accounts assigned to you.' },
+          { status: 403 }
+        );
+      }
+    }
 
     const mergedServerReport = {
       ...existingServerReport,

@@ -3,6 +3,8 @@ import fs from 'fs';
 import path from 'path';
 import { cookies } from 'next/headers';
 import { prisma } from './prisma';
+import { DEFAULT_VERIFIED_PAGES } from './managedPages';
+import { getServerClients, getServerSocialAccounts } from './serverStore';
 
 export type TeamRole = 'ADMIN' | 'ACCOUNT_MANAGER';
 
@@ -616,8 +618,214 @@ export async function getAuthenticatedUser(): Promise<SessionUser | null> {
   }
 }
 
+export function normalizeScopeToken(val?: string | null): string {
+  if (!val) return '';
+  return String(val)
+    .toLowerCase()
+    .replace(/^@/, '')
+    .trim();
+}
+
 /**
- * Helper to check if a given client or page is accessible to a SessionUser
+ * Helper to check if a given set of identifiers matches a resolved scope set ('*' for ADMIN)
+ */
+export function matchesAllowedScope(
+  allowed: Set<string> | '*',
+  identifiers: Array<string | undefined | null>
+): boolean {
+  if (allowed === '*') return true;
+  if (allowed.size === 0) return false;
+
+  for (const raw of identifiers) {
+    const clean = normalizeScopeToken(raw);
+    if (!clean) continue;
+    if (allowed.has(clean)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Resolves the complete set of normalized client IDs, client names, page IDs, page names,
+ * and social handles an authenticated user is authorized to access.
+ *
+ * - ADMIN (or '*' assignment) => '*' (unrestricted)
+ * - ACCOUNT_MANAGER with empty assignedClientIds => empty Set (zero accounts visible)
+ * - ACCOUNT_MANAGER with assigned Client Workspaces => automatically includes those clients' connected social handles & pages
+ * - ACCOUNT_MANAGER with assigned Pages/Handles => includes those pages/handles and any matching owning client container
+ */
+export async function getUserAllowedScopeSetAsync(
+  user: SessionUser | null
+): Promise<Set<string> | '*'> {
+  if (!user) return new Set<string>();
+  if (user.role === 'ADMIN' || (user.assignedClientIds || []).includes('*')) {
+    return '*';
+  }
+
+  const allowed = new Set<string>();
+  for (const raw of user.assignedClientIds || []) {
+    const clean = normalizeScopeToken(raw);
+    if (clean) allowed.add(clean);
+  }
+
+  if (allowed.size === 0) {
+    return allowed;
+  }
+
+  // 1. Expand matched verified managed pages (id <-> name <-> ig username/id)
+  const addPageAliases = (pageId?: string | null, pageName?: string | null, igUser?: string | null, igId?: string | null) => {
+    const tokens = [pageId, pageName, igUser, igId].map(normalizeScopeToken).filter(Boolean);
+    if (tokens.some((t) => allowed.has(t))) {
+      tokens.forEach((t) => allowed.add(t));
+    }
+  };
+
+  for (const vp of DEFAULT_VERIFIED_PAGES) {
+    addPageAliases(
+      vp.id,
+      vp.name,
+      vp.instagramBusinessAccount?.username,
+      vp.instagramBusinessAccount?.id
+    );
+  }
+
+  // 2. Load real clients & social accounts from PostgreSQL + serverStore fallback to link assigned clients <-> social accounts
+  const clientRecords: Array<{
+    id: string;
+    name: string;
+    socialAccounts: Array<{
+      platformAccountId?: string | null;
+      pageId?: string | null;
+      pageName?: string | null;
+    }>;
+  }> = [];
+
+  try {
+    const dbClients = await prisma.client.findMany({
+      include: { socialAccounts: true },
+    });
+    for (const c of dbClients) {
+      clientRecords.push({
+        id: c.id,
+        name: c.name,
+        socialAccounts: (c.socialAccounts || []).map((sa) => ({
+          platformAccountId: sa.platformAccountId,
+          pageId: sa.pageId,
+          pageName: sa.pageName,
+        })),
+      });
+    }
+  } catch {}
+
+  try {
+    const fallbackClients = getServerClients();
+    for (const c of fallbackClients) {
+      const existing = clientRecords.find((r) => r.id === c.id);
+      const fallbackSAs = (c.socialAccounts || []).map((sa) => ({
+        platformAccountId: sa.platformAccountId,
+        pageId: sa.pageId,
+        pageName: sa.pageName,
+      }));
+      if (existing) {
+        existing.socialAccounts.push(...fallbackSAs);
+      } else {
+        clientRecords.push({
+          id: c.id,
+          name: c.name,
+          socialAccounts: fallbackSAs,
+        });
+      }
+    }
+  } catch {}
+
+  try {
+    const allServerSAs = getServerSocialAccounts('all');
+    for (const sa of allServerSAs) {
+      const existing = clientRecords.find((r) => r.id === sa.clientId);
+      if (existing) {
+        existing.socialAccounts.push({
+          platformAccountId: sa.platformAccountId,
+          pageId: sa.pageId,
+          pageName: sa.pageName,
+        });
+      } else if (sa.clientId) {
+        clientRecords.push({
+          id: sa.clientId,
+          name: sa.pageName || sa.clientId,
+          socialAccounts: [
+            {
+              platformAccountId: sa.platformAccountId,
+              pageId: sa.pageId,
+              pageName: sa.pageName,
+            },
+          ],
+        });
+      }
+    }
+  } catch {}
+
+  for (const c of clientRecords) {
+    const cIdTok = normalizeScopeToken(c.id);
+    const cNameTok = normalizeScopeToken(c.name);
+    const clientDirectlyAssigned =
+      (Boolean(cIdTok) && allowed.has(cIdTok)) ||
+      (Boolean(cNameTok) && allowed.has(cNameTok));
+
+    if (clientDirectlyAssigned) {
+      if (cIdTok) allowed.add(cIdTok);
+      if (cNameTok) allowed.add(cNameTok);
+      // Assigning a client workspace grants access to all social channels connected to that client
+      for (const sa of c.socialAccounts) {
+        [sa.platformAccountId, sa.pageId, sa.pageName]
+          .map(normalizeScopeToken)
+          .filter(Boolean)
+          .forEach((t) => allowed.add(t));
+      }
+    } else {
+      // If a specific social account/page inside this client was assigned, expand that social account's aliases + owning clientId
+      for (const sa of c.socialAccounts) {
+        const saTokens = [sa.platformAccountId, sa.pageId, sa.pageName]
+          .map(normalizeScopeToken)
+          .filter(Boolean);
+        if (saTokens.some((t) => allowed.has(t))) {
+          saTokens.forEach((t) => allowed.add(t));
+          if (cIdTok) allowed.add(cIdTok);
+          if (cNameTok) allowed.add(cNameTok);
+        }
+      }
+    }
+  }
+
+  // Re-run verified page expansion in case a client's socialAccount resolved to a verified page handle/id
+  for (const vp of DEFAULT_VERIFIED_PAGES) {
+    addPageAliases(
+      vp.id,
+      vp.name,
+      vp.instagramBusinessAccount?.username,
+      vp.instagramBusinessAccount?.id
+    );
+  }
+
+  return allowed;
+}
+
+/**
+ * Async RBAC check verifying whether an authenticated user can access a specific clientId / account handles
+ */
+export async function canUserAccessClientAsync(
+  user: SessionUser | null,
+  clientId?: string | null,
+  extraIdentifiers: Array<string | undefined | null> = []
+): Promise<boolean> {
+  if (!user) return false;
+  if (user.role === 'ADMIN' || (user.assignedClientIds || []).includes('*')) return true;
+  const allowed = await getUserAllowedScopeSetAsync(user);
+  return matchesAllowedScope(allowed, [clientId, ...extraIdentifiers]);
+}
+
+/**
+ * Helper to check if a given client or page is accessible to a SessionUser (synchronous direct check)
  */
 export function canUserAccessAccount(
   user: SessionUser | null,
@@ -627,18 +835,13 @@ export function canUserAccessAccount(
   if (user.role === 'ADMIN' || user.assignedClientIds.includes('*')) return true;
 
   const normalizedAssigned = new Set(
-    (user.assignedClientIds || []).map((x) =>
-      String(x || '')
-        .toLowerCase()
-        .replace(/^@/, '')
-        .trim()
-    )
+    (user.assignedClientIds || []).map((x) => normalizeScopeToken(x)).filter(Boolean)
   );
 
   for (const raw of identifiers) {
-    if (!raw) continue;
-    const clean = String(raw).toLowerCase().replace(/^@/, '').trim();
-    if (normalizedAssigned.has(clean) || normalizedAssigned.has(`@${clean}`)) {
+    const clean = normalizeScopeToken(raw);
+    if (!clean) continue;
+    if (normalizedAssigned.has(clean)) {
       return true;
     }
   }

@@ -1,4 +1,5 @@
 import { NextResponse } from 'next/server';
+import { prisma } from '@/lib/prisma';
 import {
   getTrackerAccounts,
   TrackerAccountConfig,
@@ -13,6 +14,11 @@ import {
   resolveInstagramUsername,
 } from '@/lib/managedPages';
 import { getServerSocialAccounts } from '@/lib/serverStore';
+import {
+  getAuthenticatedUser,
+  getUserAllowedScopeSetAsync,
+  matchesAllowedScope,
+} from '@/lib/teamAuth';
 
 export const dynamic = 'force-dynamic';
 
@@ -35,7 +41,13 @@ function isWithinRange(dateStr: string, startDateStr: string, endDateStr: string
 }
 
 export async function POST(request: Request) {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+  }
+
   try {
+    const allowed = await getUserAllowedScopeSetAsync(user);
     let startDate = '';
     let endDate = '';
     let podFilter = 'All';
@@ -61,7 +73,62 @@ export async function POST(request: Request) {
       endDate = now.toISOString().split('T')[0];
     }
 
-    const baseAccounts = [...getTrackerAccounts()];
+    const baseAccounts: Array<TrackerAccountConfig & { clientId?: string; pageId?: string }> = [
+      ...getTrackerAccounts(),
+    ];
+
+    // Merge real PostgreSQL clients & connected social accounts
+    try {
+      const dbClients = await prisma.client.findMany({
+        include: { socialAccounts: true },
+      });
+      for (const client of dbClients) {
+        for (const sa of client.socialAccounts || []) {
+          if (sa.platform === 'instagram') {
+            const cleanIg = resolveInstagramUsername(sa.platformAccountId, sa.pageId, sa.pageName);
+            if (!cleanIg) continue;
+            const handle = `@${cleanIg}`;
+            const exists = baseAccounts.some(
+              (a) => normalizeInstagramUsername(a.instagramHandle) === cleanIg.toLowerCase()
+            );
+            if (!exists) {
+              baseAccounts.push({
+                id: `acc_ig_${cleanIg}`,
+                clientId: client.id,
+                pageId: sa.pageId || undefined,
+                name: sa.pageName || client.name || handle,
+                pod: 'Alpha',
+                platform: 'instagram',
+                instagramHandle: handle,
+                targetVideos: 10,
+                targetGraphics: 6,
+                expectedAvgViews: 10000,
+              });
+            }
+          } else if (sa.platform === 'tiktok' && sa.platformAccountId) {
+            const cleanTt = normalizeTikTokUsername(sa.platformAccountId);
+            if (!cleanTt) continue;
+            const handle = formatTikTokHandle(cleanTt);
+            const exists = baseAccounts.some(
+              (a) => normalizeTikTokUsername(a.tiktokHandle) === cleanTt.toLowerCase()
+            );
+            if (!exists) {
+              baseAccounts.push({
+                id: `acc_tt_${cleanTt}`,
+                clientId: client.id,
+                name: client.name ? `${client.name} (${handle})` : handle,
+                pod: 'Millions',
+                platform: 'tiktok',
+                tiktokHandle: handle,
+                targetVideos: 12,
+                targetGraphics: 4,
+                expectedAvgViews: 15000,
+              });
+            }
+          }
+        }
+      }
+    } catch {}
 
     // Merge server-stored connected social accounts
     try {
@@ -78,6 +145,8 @@ export async function POST(request: Request) {
           if (!exists) {
             baseAccounts.push({
               id: `acc_ig_${cleanIg}`,
+              clientId: sa.clientId,
+              pageId: sa.pageId || undefined,
               name: sa.pageName || handle,
               pod: 'Alpha',
               platform: 'instagram',
@@ -98,6 +167,7 @@ export async function POST(request: Request) {
           if (!exists) {
             baseAccounts.push({
               id: `acc_tt_${cleanTt}`,
+              clientId: sa.clientId,
               name: handle,
               pod: 'Millions',
               platform: 'tiktok',
@@ -111,11 +181,17 @@ export async function POST(request: Request) {
       });
     } catch {}
 
-    // Merge any connected accounts sent from browser localStorage
+    // Merge any connected accounts sent from browser localStorage (Admins only, or strictly scoped to allowed accounts)
     clientConnectedAccounts.forEach((ca) => {
       if (!ca || !ca.name) return;
       const cleanIg = ca.instagramHandle ? normalizeInstagramUsername(ca.instagramHandle) : '';
       const cleanTt = ca.tiktokHandle ? normalizeTikTokUsername(ca.tiktokHandle) : '';
+      if (
+        allowed !== '*' &&
+        !matchesAllowedScope(allowed, [ca.id, ca.name, cleanIg, cleanTt])
+      ) {
+        return;
+      }
       const exists = baseAccounts.some((a) => {
         if (a.id === ca.id) return true;
         if (cleanIg && a.platform !== 'tiktok' && normalizeInstagramUsername(a.instagramHandle) === cleanIg) {
@@ -141,10 +217,25 @@ export async function POST(request: Request) {
       }
     });
 
+    // Enforce strict server-side Account Manager scoping BEFORE scraping
+    const roleScopedAccounts =
+      allowed === '*'
+        ? baseAccounts
+        : baseAccounts.filter((a) =>
+            matchesAllowedScope(allowed, [
+              a.id,
+              a.clientId,
+              a.pageId,
+              a.name,
+              a.instagramHandle,
+              a.tiktokHandle,
+            ])
+          );
+
     const filteredAccounts =
       podFilter && podFilter.toLowerCase() !== 'all'
-        ? baseAccounts.filter((a) => a.pod.toLowerCase() === podFilter.toLowerCase())
-        : baseAccounts;
+        ? roleScopedAccounts.filter((a) => a.pod.toLowerCase() === podFilter.toLowerCase())
+        : roleScopedAccounts;
 
     // Request-scoped caches so shared handles are scraped once
     const igPromiseCache = new Map<string, ReturnType<typeof fetchInstagramPublicProfile>>();
@@ -323,8 +414,19 @@ export async function POST(request: Request) {
 }
 
 export async function GET() {
+  const user = await getAuthenticatedUser();
+  if (!user) {
+    return NextResponse.json({ success: false, error: 'Authentication required' }, { status: 401 });
+  }
   try {
-    const accounts = getTrackerAccounts();
+    const allowed = await getUserAllowedScopeSetAsync(user);
+    const allAccounts = getTrackerAccounts();
+    const accounts =
+      allowed === '*'
+        ? allAccounts
+        : allAccounts.filter((a) =>
+            matchesAllowedScope(allowed, [a.id, a.name, a.instagramHandle, a.tiktokHandle])
+          );
     return NextResponse.json({
       success: true,
       accounts,
