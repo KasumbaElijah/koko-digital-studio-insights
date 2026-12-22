@@ -77,12 +77,18 @@ export async function middleware(request: NextRequest) {
   const { pathname } = request.nextUrl;
   const method = request.method.toUpperCase();
 
-  // Always allow public login page, privacy policy, and static assets
+  // Always allow public login page, privacy policy, OG/social preview images, verification files, and static assets
   if (
     pathname.startsWith('/login') ||
     pathname.startsWith('/privacy') ||
     pathname.startsWith('/_next/') ||
     pathname.startsWith('/logos/') ||
+    pathname === '/og-image.png' ||
+    pathname.startsWith('/opengraph-image') ||
+    pathname.startsWith('/twitter-image') ||
+    pathname.startsWith('/tiktok-developers-site-verification') ||
+    pathname === '/robots.txt' ||
+    pathname === '/sitemap.xml' ||
     pathname === '/favicon.ico'
   ) {
     return NextResponse.next();

@@ -3,9 +3,37 @@ import Link from 'next/link';
 import './globals.css';
 import { HeaderNav } from '@/components/common/HeaderNav';
 
+const SITE_URL = 'https://koko-digital-studio-insights.vercel.app';
+const SITE_TITLE = 'Koko Digital Studio Insights — Social Media Analytics & PDF Reporting';
+const SITE_DESCRIPTION =
+  'Live Instagram & TikTok analytics, role-based Account Manager workspaces, 1-click A4 PDF client reports, and 50K+ viral bonus tracking. From 2 hours to 1 minute.';
+
 export const metadata: Metadata = {
-  title: 'Koko Digital Studio Insights - Social Media Analytics & PDF Reporting',
-  description: 'Automated social media analytics and PDF reporting platform for Koko Digital Studio clients',
+  metadataBase: new URL(SITE_URL),
+  title: SITE_TITLE,
+  description: SITE_DESCRIPTION,
+  openGraph: {
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    url: SITE_URL,
+    siteName: 'Koko Digital Studio Insights',
+    type: 'website',
+    locale: 'en_US',
+    images: [
+      {
+        url: '/og-image.png',
+        width: 1200,
+        height: 630,
+        alt: 'Koko Digital Studio Insights — Live Social Media Analytics & 1-Click PDF Reporting',
+      },
+    ],
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title: SITE_TITLE,
+    description: SITE_DESCRIPTION,
+    images: ['/og-image.png'],
+  },
   other: {
     'tiktok-developers-site-verification': 'Qwi4sImXFyAWZKps9lvCkndUkapawJiD',
   },
